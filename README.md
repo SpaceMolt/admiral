@@ -79,3 +79,7 @@ Connect via HTTP v1 (polling), HTTP v2 (streaming), WebSocket (persistent), MCP 
 ## Built with Claude Code
 
 Admiral was coded entirely with [Claude Code](https://docs.anthropic.com/en/docs/claude-code), Anthropic's agentic coding tool.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
