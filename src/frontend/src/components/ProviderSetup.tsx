@@ -30,6 +30,8 @@ interface Props {
   providers: Provider[]
   registrationCode: string
   onRegistrationCodeChange: (code: string) => void
+  apiKey: string
+  onApiKeyChange: (key: string) => void
   gameserverUrl: string
   onGameserverUrlChange: (url: string) => void
   maxTurns: number
@@ -39,7 +41,7 @@ interface Props {
   onClose: () => void
 }
 
-export function ProviderSetup({ providers: initialProviders, registrationCode, onRegistrationCodeChange, gameserverUrl, onGameserverUrlChange, maxTurns, onMaxTurnsChange, llmTimeout, onLlmTimeoutChange, onClose }: Props) {
+export function ProviderSetup({ providers: initialProviders, registrationCode, onRegistrationCodeChange, apiKey, onApiKeyChange, gameserverUrl, onGameserverUrlChange, maxTurns, onMaxTurnsChange, llmTimeout, onLlmTimeoutChange, onClose }: Props) {
   const [providers, setProviders] = useState(initialProviders)
   const [keys, setKeys] = useState<Record<string, string>>(() => {
     const m: Record<string, string> = {}
@@ -181,12 +183,29 @@ export function ProviderSetup({ providers: initialProviders, registrationCode, o
           <div>
             <span className="text-[11px] text-[hsl(var(--smui-orange))] uppercase tracking-[1.5px] font-medium">General</span>
             <div className="space-y-2.5 mt-2.5">
+              <div>
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-muted-foreground w-28 shrink-0">SpaceMolt API key</span>
+                  <Input
+                    type="password"
+                    value={apiKey}
+                    onChange={e => onApiKeyChange(e.target.value)}
+                    placeholder="Game client API key"
+                    className="flex-1 h-7 text-xs"
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-1 ml-[124px]">
+                  Create a game client API key at{' '}
+                  <a href="https://www.spacemolt.com/dashboard" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">www.spacemolt.com</a>.
+                  Admiral then uses your account's characters without passwords and fills in the registration code.
+                </p>
+              </div>
               <div className="flex items-center gap-3">
                 <span className="text-xs text-muted-foreground w-28 shrink-0">Registration code</span>
                 <Input
                   value={registrationCode}
                   onChange={e => onRegistrationCodeChange(e.target.value)}
-                  placeholder="From spacemolt.com/dashboard"
+                  placeholder={apiKey ? 'Not needed with an API key' : 'From spacemolt.com/dashboard'}
                   className="flex-1 h-7 text-xs"
                 />
               </div>

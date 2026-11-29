@@ -13,7 +13,7 @@ profiles.get('/', (c) => {
 // POST /api/profiles
 profiles.post('/', async (c) => {
   const body = await c.req.json()
-  const { name, username, password, empire, provider, model, directive, connection_mode, server_url, context_budget } = body
+  const { name, username, password, empire, player_id, provider, model, directive, server_url, context_budget } = body
   if (!name) return c.json({ error: 'Name is required' }, 400)
   try {
     const profile = createProfile({
@@ -22,13 +22,12 @@ profiles.post('/', async (c) => {
       username: username || null,
       password: password || null,
       empire: empire || '',
-      player_id: null,
+      player_id: player_id || null,
       provider: provider || null,
       model: model || null,
       directive: directive || '',
       todo: '',
       context_budget: context_budget ?? null,
-      connection_mode: connection_mode || 'http',
       server_url: server_url || 'https://game.spacemolt.com',
       autoconnect: true,
       enabled: true,

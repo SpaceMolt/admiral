@@ -1,6 +1,6 @@
 {
   "name": "@spacemolt/admiral",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "license": "MIT",
   "private": true,
   "scripts": {
@@ -13,6 +13,7 @@
   "dependencies": {
     "@mariozechner/pi-ai": "^0.73.1",
     "@opentelemetry/api": "^1.9.1",
+    "@spacemolt/lib": "^18.5.2",
     "@tanstack/react-virtual": "^3.13.18",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

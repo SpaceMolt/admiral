@@ -9,6 +9,7 @@ export function Home() {
   const [loading, setLoading] = useState(true)
   const [showSettings, setShowSettings] = useState(false)
   const [registrationCode, setRegistrationCode] = useState('')
+  const [apiKey, setApiKey] = useState('')
   const [gameserverUrl, setGameserverUrl] = useState('https://game.spacemolt.com')
   const [maxTurns, setMaxTurns] = useState(30)
   const [llmTimeout, setLlmTimeout] = useState(300)
@@ -31,6 +32,9 @@ export function Home() {
       setProfiles(profs)
       if (prefs.registration_code) {
         setRegistrationCode(prefs.registration_code)
+      }
+      if (prefs.spacemolt_api_key) {
+        setApiKey(prefs.spacemolt_api_key)
       }
       if (prefs.gameserver_url) {
         setGameserverUrl(prefs.gameserver_url)
@@ -62,6 +66,19 @@ export function Home() {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: 'registration_code', value: code }),
+      })
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  const handleSetApiKey = useCallback(async (key: string) => {
+    setApiKey(key)
+    try {
+      await fetch('/api/preferences', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'spacemolt_api_key', value: key }),
       })
     } catch {
       // ignore
@@ -121,6 +138,7 @@ export function Home() {
         profiles={profiles}
         providers={providers}
         registrationCode={registrationCode}
+        hasApiKey={!!apiKey}
         gameserverUrl={gameserverUrl}
         onRefresh={loadData}
         onShowProviders={() => setShowSettings(true)}
@@ -130,6 +148,8 @@ export function Home() {
           providers={providers}
           registrationCode={registrationCode}
           onRegistrationCodeChange={handleSetRegistrationCode}
+          apiKey={apiKey}
+          onApiKeyChange={handleSetApiKey}
           gameserverUrl={gameserverUrl}
           onGameserverUrlChange={handleSetGameserverUrl}
           maxTurns={maxTurns}

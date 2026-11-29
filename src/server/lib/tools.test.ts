@@ -1,17 +1,12 @@
 import { describe, it, expect } from 'bun:test'
 import { executeTool, type LogFn } from './tools'
-import type { GameConnection } from './connections/interface'
+import { resolveCommand, describeCommand, formatCommandList } from './game'
+import type { GameSession } from './tools'
 
-function mockConnection(): GameConnection {
+function mockGame(result: unknown = { message: 'ok' }): GameSession {
   return {
-    mode: 'http_v2' as any,
-    connect: async () => {},
-    login: async () => ({ success: true }),
-    register: async () => ({ success: true, username: 'test', password: 'test', player_id: 'test', empire: 'test' }),
-    execute: async () => ({ result: { message: 'ok' } }),
-    onNotification: () => {},
-    disconnect: async () => {},
-    isConnected: () => true,
+    run: async () => ({ result }),
+    register: async (username) => `Registered as ${username}`,
   }
 }
 
@@ -23,7 +18,7 @@ function captureLog(): { entries: { type: string; summary: string }[]; fn: LogFn
 
 function makeCtx(log: LogFn) {
   return {
-    connection: mockConnection(),
+    game: mockGame(),
     profileId: 'test-profile',
     log,
     todo: '',
@@ -126,21 +121,8 @@ describe('tool call log formatting — no trailing ", )"', () => {
 })
 
 describe('plain-text result passes through to LLM without YAML wrapping', () => {
-  function mockConnectionReturning(result: unknown): GameConnection {
-    return {
-      mode: 'mcp_v2' as any,
-      connect: async () => {},
-      login: async () => ({ success: true }),
-      register: async () => ({ success: true, username: 't', password: 't', player_id: 't', empire: 't' }),
-      execute: async () => ({ result }),
-      onNotification: () => {},
-      disconnect: async () => {},
-      isConnected: () => true,
-    }
-  }
-
-  function makeCtxWith(connection: GameConnection, fn: LogFn) {
-    return { connection, profileId: 'test-profile', log: fn, todo: '' }
+  function makeCtxWith(game: GameSession, fn: LogFn) {
+    return { game, profileId: 'test-profile', log: fn, todo: '' }
   }
 
   it('plain string result reaches the LLM verbatim', async () => {
@@ -148,7 +130,7 @@ describe('plain-text result passes through to LLM without YAML wrapping', () => 
     const { fn } = captureLog()
     const out = await executeTool(
       'captains_log_list', {},
-      makeCtxWith(mockConnectionReturning(text), fn),
+      makeCtxWith(mockGame(text), fn),
     )
     expect(out).toBe(text)
     expect(out).not.toContain('text:')
@@ -160,7 +142,7 @@ describe('plain-text result passes through to LLM without YAML wrapping', () => 
     const { fn } = captureLog()
     const out = await executeTool(
       'get_status', {},
-      makeCtxWith(mockConnectionReturning(status), fn),
+      makeCtxWith(mockGame(status), fn),
     )
     expect(out).toBe(status)
     expect(out.split('\n').length).toBe(2)
@@ -175,7 +157,7 @@ describe('plain-text result passes through to LLM without YAML wrapping', () => 
     const { fn } = captureLog()
     const out = await executeTool(
       'captains_log_list', {},
-      makeCtxWith(mockConnectionReturning({ text }), fn),
+      makeCtxWith(mockGame({ text }), fn),
     )
     expect(out).toContain('text:')
     expect(out).toMatch(/\\n/)  // newline got escaped, not passed through
@@ -189,10 +171,47 @@ describe('plain-text result passes through to LLM without YAML wrapping', () => 
     const { fn } = captureLog()
     const out = await executeTool(
       'mine', {},
-      makeCtxWith(mockConnectionReturning(mineResult), fn),
+      makeCtxWith(mockGame(mineResult), fn),
     )
     expect(out).toContain('quantity: 2')
     expect(out).toContain('resource_name: Copper Ore')
     expect(out).toContain('remaining: 99992')
+  })
+})
+
+describe('command resolution against the @spacemolt/lib command list', () => {
+  it('resolves tool/action names', () => {
+    expect(resolveCommand('spacemolt_market/view_market')).toMatchObject({ tool: 'spacemolt_market', action: 'view_market' })
+  })
+
+  it('resolves a bare action that only one tool has', () => {
+    expect(resolveCommand('view_market')).toMatchObject({ tool: 'spacemolt_market' })
+  })
+
+  it('prefers the core spacemolt tool for a shared action name', () => {
+    expect(resolveCommand('sell')).toMatchObject({ tool: 'spacemolt', action: 'sell' })
+  })
+
+  it('lists the choices for an ambiguous name outside the core tool', () => {
+    const res = resolveCommand('create_sell_order')
+    expect(typeof res).toBe('string')
+    expect(res).toContain('spacemolt_market/create_sell_order')
+  })
+
+  it('hides the auth tool, because Admiral handles login', () => {
+    expect(typeof resolveCommand('spacemolt_auth/login')).toBe('string')
+    expect(formatCommandList()).not.toContain('spacemolt_auth')
+  })
+
+  it('describes params for command_help', () => {
+    expect(describeCommand('spacemolt/get_guide')).toContain('id?:')
+  })
+})
+
+describe('local register tool', () => {
+  it('calls the game session register, not the server command path', async () => {
+    const { fn } = captureLog()
+    const out = await executeTool('register', { username: 'Nova', empire: 'nebula' }, makeCtx(fn))
+    expect(out).toBe('Registered as Nova')
   })
 })

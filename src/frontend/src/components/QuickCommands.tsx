@@ -11,15 +11,16 @@ interface Props {
 }
 
 const QUICK_COMMANDS = [
-  { label: 'Status', command: 'get_status' },
-  { label: 'Cargo', command: 'get_cargo' },
-  { label: 'System', command: 'get_system' },
-  { label: 'Ship', command: 'get_ship' },
-  { label: 'POI', command: 'get_poi' },
-  { label: 'Market', command: 'view_market' },
-  { label: 'Skills', command: 'get_skills' },
-  { label: 'Nearby', command: 'get_nearby' },
-  { label: 'Log', command: 'captains_log_list' },
+  { label: 'Status', command: 'spacemolt/get_status' },
+  { label: 'Cargo', command: 'spacemolt/get_cargo' },
+  { label: 'System', command: 'spacemolt/get_system' },
+  { label: 'Ship', command: 'spacemolt/get_ship' },
+  { label: 'POI', command: 'spacemolt/get_poi' },
+  { label: 'Market', command: 'spacemolt_market/view_market' },
+  { label: 'Skills', command: 'spacemolt/get_skills' },
+  { label: 'Nearby', command: 'spacemolt/get_nearby' },
+  { label: 'Missions', command: 'spacemolt/get_active_missions' },
+  { label: 'Log', command: 'spacemolt_social/captains_log_list' },
 ]
 
 export function QuickCommands({ onSend, disabled, showSidePane, onToggleSidePane, onNudge, running }: Props) {

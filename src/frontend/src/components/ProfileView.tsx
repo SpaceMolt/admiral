@@ -12,86 +12,13 @@ import { QuickCommands } from './QuickCommands'
 import { LogPane } from './LogPane'
 import { SidePane } from './SidePane'
 
-/**
- * Parse the rendered text from MCP v2 get_status into structured player data.
- * Format: "username [empire] | Ncr | System\nShip: Name (id) | Hull: cur/max | Shield: cur/max ..."
- */
-function parseStatusText(text: string): Record<string, unknown> | null {
-  if (!text || typeof text !== 'string') return null
-  const lines = text.split('\n')
-  if (lines.length < 3) return null
-
-  // Line 1: "username [empire] | 3,078cr | SystemName"
-  const line1 = lines[0].match(/^(.+?)\s+\[(.+?)\]\s+\|\s+([\d,]+)cr\s+\|\s+(.+)$/)
-  if (!line1) return null
-
-  const credits = parseInt(line1[3].replace(/,/g, ''), 10)
-  const systemName = line1[4].trim()
-
-  // Line 2: "Ship: Name (id) | Hull: cur/max | Shield: cur/max (+N/tick) | Armor: N | Speed: N"
-  const hull = lines[1].match(/Hull:\s*(\d+)\/(\d+)/)
-  const shield = lines[1].match(/Shield:\s*(\d+)\/(\d+)/)
-
-  // Line 3: "Fuel: cur/max | Cargo: cur/max | CPU: cur/max | Power: cur/max"
-  const fuel = lines[2].match(/Fuel:\s*(\d+)\/(\d+)/)
-  const cargo = lines[2].match(/Cargo:\s*(\d+)\/(\d+)/)
-  const cpu = lines[2].match(/CPU:\s*(\d+)\/(\d+)/)
-  const power = lines[2].match(/Power:\s*(\d+)\/(\d+)/)
-
-  // Line 4: "Docked at: poi_name" or "At: poi_name"
-  let poiName = ''
-  for (const line of lines.slice(3)) {
-    const docked = line.match(/^Docked at:\s*(.+)/)
-    const at = line.match(/^At:\s*(.+)/)
-    if (docked) { poiName = docked[1].trim(); break }
-    if (at) { poiName = at[1].trim(); break }
-  }
-
-  return {
-    player: { credits, current_system: systemName, current_poi: poiName },
-    ship: {
-      hull: hull ? parseInt(hull[1]) : 0,
-      max_hull: hull ? parseInt(hull[2]) : 0,
-      shield: shield ? parseInt(shield[1]) : 0,
-      max_shield: shield ? parseInt(shield[2]) : 0,
-      fuel: fuel ? parseInt(fuel[1]) : 0,
-      max_fuel: fuel ? parseInt(fuel[2]) : 0,
-      cargo_used: cargo ? parseInt(cargo[1]) : 0,
-      cargo_capacity: cargo ? parseInt(cargo[2]) : 0,
-      cpu_used: cpu ? parseInt(cpu[1]) : 0,
-      cpu_capacity: cpu ? parseInt(cpu[2]) : 0,
-      power_used: power ? parseInt(power[1]) : 0,
-      power_capacity: power ? parseInt(power[2]) : 0,
-    },
-    location: { system_name: systemName, poi_name: poiName },
-  }
-}
-
-const CONNECTION_MODE_LABELS: Record<string, string> = {
-  http: 'HTTP v1',
-  http_v2: 'HTTP v2',
-  websocket: 'WS',
-  mcp: 'MCP v1',
-  mcp_v2: 'MCP v2',
-}
-
-const CONNECTION_MODES: { value: string; label: string }[] = [
-  { value: 'http', label: 'HTTP API v1' },
-  { value: 'http_v2', label: 'HTTP API v2' },
-  { value: 'websocket', label: 'WebSocket' },
-  { value: 'mcp', label: 'MCP v1' },
-  { value: 'mcp_v2', label: 'MCP v2' },
-]
-
-type EditingField = 'name' | 'mode' | 'provider' | 'credentials' | null
+type EditingField = 'name' | 'provider' | 'credentials' | null
 
 interface Props {
   profile: Profile
   providers: Provider[]
   status: { connected: boolean; running: boolean; paused?: boolean }
-  registrationCode?: string
   playerData: Record<string, unknown> | null
-  onPlayerData: (data: Record<string, unknown>) => void
   onDelete: () => void
   onRefresh: () => void
   autoEditName?: boolean
@@ -100,7 +27,7 @@ interface Props {
   onToggleProfileList?: () => void
 }
 
-export function ProfileView({ profile, providers, status, playerData, onPlayerData, onDelete, onRefresh, autoEditName, onAutoEditNameDone, showProfileList, onToggleProfileList }: Props) {
+export function ProfileView({ profile, providers, status, playerData, onDelete, onRefresh, autoEditName, onAutoEditNameDone, showProfileList, onToggleProfileList }: Props) {
   const [showSidePane, setShowSidePane] = useState(() => {
     try { return localStorage.getItem('admiral-sidepane-open') !== 'false' } catch { return true }
   })
@@ -335,15 +262,6 @@ export function ProfileView({ profile, providers, status, playerData, onPlayerDa
     await saveProfileField({ name: trimmed })
   }
 
-  async function handleSelectMode(mode: string) {
-    if (mode === profile.connection_mode) {
-      setEditing(null)
-      return
-    }
-    setEditing(null)
-    await saveProfileField({ connection_mode: mode as Profile['connection_mode'] }, true)
-  }
-
   async function handleSaveProvider() {
     const newProvider = editProvider || null
     const newModel = editProvider === 'manual' ? null : (editModel || null)
@@ -359,51 +277,6 @@ export function ProfileView({ profile, providers, status, playerData, onPlayerDa
       password: editPassword || null,
     })
   }
-
-  // Fetch player status
-  const fetchStatus = useCallback(() => {
-    fetch(`/api/profiles/${profile.id}/command`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ command: 'get_status' }),
-    })
-      .then(r => r.json())
-      .then(result => {
-        // Prefer structuredContent (JSON) over result (may be text-only for MCP v2)
-        const data = result.structuredContent ?? result.result
-        if (data && typeof data === 'object' && ('player' in data || 'ship' in data || 'location' in data)) {
-          onPlayerData(data as Record<string, unknown>)
-        } else if (data && typeof data === 'object' && 'text' in data) {
-          // MCP v2 returns rendered text for queries — parse it
-          const parsed = parseStatusText(data.text as string)
-          if (parsed) onPlayerData(parsed)
-        }
-      })
-      .catch(() => {})
-  }, [profile.id, onPlayerData])
-
-  // Reset connection tracking when connection mode changes (forces re-fetch)
-  const prevConnected = useRef(false)
-  useEffect(() => {
-    prevConnected.current = false
-  }, [profile.connection_mode])
-
-  // Auto-fetch status when connection becomes active + poll every 60s
-  useEffect(() => {
-    if (status.connected && !prevConnected.current) {
-      const timer = setTimeout(fetchStatus, 1500)
-      prevConnected.current = status.connected
-      return () => clearTimeout(timer)
-    }
-    prevConnected.current = status.connected
-  }, [status.connected, fetchStatus])
-
-  // Poll status every 60s while connected
-  useEffect(() => {
-    if (!status.connected) return
-    const interval = setInterval(fetchStatus, 60000)
-    return () => clearInterval(interval)
-  }, [status.connected, fetchStatus])
 
   // Global keyboard shortcuts (when not in an input)
   useEffect(() => {
@@ -504,21 +377,11 @@ export function ProfileView({ profile, providers, status, playerData, onPlayerDa
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command, args }),
       })
-      const result = await resp.json()
-
-      if (command === 'get_status') {
-        const data = result.structuredContent ?? result.result
-        if (data && typeof data === 'object' && ('player' in data || 'ship' in data || 'location' in data)) {
-          onPlayerData(data as Record<string, unknown>)
-        } else if (data && typeof data === 'object' && 'text' in data) {
-          const parsed = parseStatusText(data.text as string)
-          if (parsed) onPlayerData(parsed)
-        }
-      }
+      await resp.json()
     } catch {
       // Error logged by agent
     }
-  }, [profile.id, onPlayerData])
+  }, [profile.id])
 
   return (
     <div className="flex flex-col h-full">
@@ -573,10 +436,10 @@ export function ProfileView({ profile, providers, status, playerData, onPlayerDa
         </div>
 
         {/* Player color swatch + Editable @username / credentials */}
-        {playerData && (playerData.player as Record<string, unknown>)?.color_primary ? (
+        {playerData && (playerData.player as Record<string, unknown>)?.primary_color ? (
           <svg width="12" height="12" viewBox="0 0 12 12" className="shrink-0">
-            <polygon points="0,0 12,0 0,12" fill={(playerData.player as Record<string, unknown>).color_primary as string} />
-            <polygon points="12,0 12,12 0,12" fill={(playerData.player as Record<string, unknown>).color_secondary as string || (playerData.player as Record<string, unknown>).color_primary as string} />
+            <polygon points="0,0 12,0 0,12" fill={(playerData.player as Record<string, unknown>).primary_color as string} />
+            <polygon points="12,0 12,12 0,12" fill={(playerData.player as Record<string, unknown>).secondary_color as string || (playerData.player as Record<string, unknown>).primary_color as string} />
           </svg>
         ) : null}
         <div className="relative" data-tour="credentials">
@@ -638,38 +501,10 @@ export function ProfileView({ profile, providers, status, playerData, onPlayerDa
           )}
         </div>
 
-        {/* Editable connection mode */}
-        <div className="relative" data-tour="connection-mode">
-          <span
-            className="text-[10px] text-muted-foreground uppercase tracking-[1.5px] px-2 py-0.5 border border-border cursor-pointer hover:border-primary/40 hover:text-foreground transition-colors"
-            onClick={() => setEditing('mode')}
-          >
-            {CONNECTION_MODE_LABELS[profile.connection_mode] || profile.connection_mode}
-          </span>
-          {editing === 'mode' && (
-            <div ref={popoverRef} className="absolute z-50 top-full left-0 mt-1.5 bg-card border border-border shadow-lg min-w-[180px]">
-              <span className="text-[10px] text-muted-foreground uppercase tracking-[1.5px] block px-3 pt-2 pb-1">Connection Mode</span>
-              {CONNECTION_MODES.map(m => (
-                <button
-                  key={m.value}
-                  onClick={() => handleSelectMode(m.value)}
-                  className={`w-full text-left px-3 py-1.5 text-xs transition-colors flex items-center gap-2 ${
-                    m.value === profile.connection_mode
-                      ? 'text-primary bg-primary/5'
-                      : 'text-foreground hover:bg-primary/10'
-                  }`}
-                >
-                  <div className={`w-3 h-3 border flex items-center justify-center shrink-0 ${
-                    m.value === profile.connection_mode ? 'border-primary' : 'border-border bg-background'
-                  }`}>
-                    {m.value === profile.connection_mode && <div className="w-1.5 h-1.5 bg-primary" />}
-                  </div>
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {/* How this profile logs in */}
+        <span data-tour="login-method" className="text-[10px] text-muted-foreground uppercase tracking-[1.5px] px-2 py-0.5 border border-border">
+          {profile.password ? 'Password' : profile.player_id ? 'Account' : 'New player'}
+        </span>
 
         {/* Editable provider/model */}
         {!isManual && profile.provider && (
@@ -896,14 +731,14 @@ export function ProfileView({ profile, providers, status, playerData, onPlayerDa
               className="w-1 shrink-0 cursor-col-resize bg-border hover:bg-primary/40 transition-colors"
             />
             <div data-tour="side-pane" style={{ width: sidePaneWidth }} className="shrink-0">
-              <SidePane key={profile.id} profileId={profile.id} todo={profile.todo} connected={status.connected} playerData={playerData} onRefreshStatus={fetchStatus} />
+              <SidePane key={profile.id} profileId={profile.id} todo={profile.todo} connected={status.connected} playerData={playerData} onRefreshStatus={onRefresh} />
             </div>
           </>
         )}
       </div>
 
       {/* Manual command input */}
-      <CommandPanel profileId={profile.id} onSend={handleSendCommand} disabled={!status.connected} commandInputRef={commandInputRef} serverUrl={profile.server_url} connectionMode={profile.connection_mode} />
+      <CommandPanel profileId={profile.id} onSend={handleSendCommand} disabled={!status.connected} commandInputRef={commandInputRef} />
 
       {/* Directive modal */}
       {showDirectiveModal && (

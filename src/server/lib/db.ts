@@ -93,8 +93,8 @@ function migrate(db: Database): void {
     );
   `)
 
-  // Clean up legacy preferences
-  db.exec("DELETE FROM preferences WHERE key = 'display_format'")
+  // Clean up legacy preferences, including OpenAPI spec caches from before @spacemolt/lib
+  db.exec("DELETE FROM preferences WHERE key = 'display_format' OR key LIKE 'openapi_cache%'")
 
   // Seed default providers
   const defaultProviders = [
@@ -149,12 +149,12 @@ export function getProfile(id: string): Profile | undefined {
 
 export function createProfile(profile: Omit<Profile, 'created_at' | 'updated_at'>): Profile {
   getDb().query(
-    `INSERT INTO profiles (id, name, username, password, empire, player_id, provider, model, directive, todo, connection_mode, server_url, autoconnect, enabled, context_budget)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO profiles (id, name, username, password, empire, player_id, provider, model, directive, todo, server_url, autoconnect, enabled, context_budget)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     profile.id, profile.name, profile.username, profile.password,
     profile.empire, profile.player_id, profile.provider, profile.model,
-    profile.directive, profile.todo || '', profile.connection_mode, profile.server_url,
+    profile.directive, profile.todo || '', profile.server_url,
     profile.autoconnect ? 1 : 0, profile.enabled ? 1 : 0, profile.context_budget ?? null,
   )
   return getProfile(profile.id)!
@@ -163,7 +163,7 @@ export function createProfile(profile: Omit<Profile, 'created_at' | 'updated_at'
 export function updateProfile(id: string, updates: Partial<Profile>): Profile | undefined {
   const allowed = [
     'name', 'username', 'password', 'empire', 'player_id',
-    'provider', 'model', 'directive', 'connection_mode', 'server_url',
+    'provider', 'model', 'directive', 'server_url',
     'autoconnect', 'enabled', 'todo', 'context_budget',
   ]
   const sets: string[] = []

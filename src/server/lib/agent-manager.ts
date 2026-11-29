@@ -5,45 +5,14 @@ const BACKOFF_BASE = 5_000      // 5 seconds
 const BACKOFF_MAX = 5 * 60_000  // 5 minutes
 const BACKOFF_RESET = 60_000    // Reset backoff after 1 min of successful running
 
-type SlimGameState = {
-  credits?: unknown
-  system?: unknown
-  poi?: unknown
-  ship?: {
-    class?: unknown
-    hull: string
-    shield: string
-    fuel: string
-    cargo: string
-    cargoItems?: string[]
-  }
-  modules?: { name?: unknown; wear?: unknown; ammo?: string }[]
-} | null
-
-function slimGameState(raw: Record<string, unknown> | null): SlimGameState {
+/** The live state the UI shows: player, ship, cargo, modules, and location without the long nearby lists. */
+function viewGameState(raw: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!raw) return null
-  const player = raw.player as Record<string, unknown> | undefined
-  const ship = raw.ship as (Record<string, unknown> & { cargo?: unknown[] }) | undefined
-  const modules = raw.modules as Array<Record<string, unknown> & { current_ammo?: unknown; magazine_size?: unknown }> | undefined
-  return {
-    credits: player?.credits,
-    system: player?.current_system,
-    poi: player?.current_poi,
-    ship: ship ? {
-      class: ship.class_id,
-      hull: `${ship.hull ?? 0}/${ship.max_hull ?? 0}`,
-      shield: `${ship.shield ?? 0}/${ship.max_shield ?? 0}`,
-      fuel: `${ship.fuel ?? 0}/${ship.max_fuel ?? 0}`,
-      cargo: `${ship.cargo_used ?? 0}/${ship.cargo_capacity ?? 0}`,
-      cargoItems: (ship.cargo as Array<Record<string, unknown>> | undefined)
-        ?.map(c => `${c.item_id} x${c.quantity}`),
-    } : undefined,
-    modules: modules?.map(m => ({
-      name: m.name,
-      wear: m.wear_status,
-      ammo: m.current_ammo !== undefined ? `${m.current_ammo}/${m.magazine_size}` : undefined,
-    })),
-  }
+  const { player, ship, cargo, modules } = raw
+  const location = Object.fromEntries(
+    Object.entries((raw.location ?? {}) as Record<string, unknown>).filter(([key]) => !key.startsWith('nearby_')),
+  )
+  return { player, ship, cargo, modules, location }
 }
 
 class AgentManager {
@@ -59,8 +28,9 @@ class AgentManager {
     // If already connected, return existing
     let agent = this.agents.get(profileId)
     if (agent?.isConnected) return agent
+    // Close a dead agent's socket before replacing it, so it can't linger as a second session.
+    await agent?.stop()
 
-    // Create new agent
     agent = new Agent(profileId)
     this.agents.set(profileId, agent)
 
@@ -112,6 +82,7 @@ class AgentManager {
       try {
         let agent = this.agents.get(profileId)
         if (!agent || !agent.isConnected) {
+          await agent?.stop()
           agent = new Agent(profileId)
           this.agents.set(profileId, agent)
           await agent.connect()
@@ -177,14 +148,14 @@ class AgentManager {
     }
   }
 
-  getStatus(profileId: string): { connected: boolean; running: boolean; paused: boolean; activity: string; gameState: SlimGameState } {
+  getStatus(profileId: string): { connected: boolean; running: boolean; paused: boolean; activity: string; gameState: Record<string, unknown> | null } {
     const agent = this.agents.get(profileId)
     return {
       connected: agent?.isConnected ?? false,
       running: agent?.isRunning ?? false,
       paused: agent?.isPaused ?? false,
       activity: agent?.activity ?? 'idle',
-      gameState: slimGameState(agent?.gameState ?? null),
+      gameState: viewGameState(agent?.gameState ?? null),
     }
   }
 
