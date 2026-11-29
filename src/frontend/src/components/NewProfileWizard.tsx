@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { X, UserPlus, KeyRound, ArrowRight, ArrowLeft, AlertTriangle } from 'lucide-react'
+import { X, UserPlus, KeyRound, ArrowRight, ArrowLeft, AlertTriangle, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
@@ -8,7 +8,8 @@ import type { Profile, Provider } from '@/types'
 
 interface Props {
   providers: Provider[]
-  registrationCode: string
+  canRegister: boolean
+  hasApiKey: boolean
   gameserverUrl: string
   onClose: () => void
   onCreate: (data: Partial<Profile>) => void
@@ -16,10 +17,14 @@ interface Props {
 }
 
 type Step = 'account' | 'provider'
+type OwnedPlayer = { id: string; username: string; empire: string; hidden: boolean }
 
-export function NewProfileWizard({ providers, registrationCode, gameserverUrl, onClose, onCreate, onShowSettings }: Props) {
+export function NewProfileWizard({ providers, canRegister, hasApiKey, gameserverUrl, onClose, onCreate, onShowSettings }: Props) {
   const [step, setStep] = useState<Step>('account')
-  const [accountMode, setAccountMode] = useState<'new' | 'existing' | null>(null)
+  const [accountMode, setAccountMode] = useState<'new' | 'existing' | 'owned' | null>(null)
+  const [ownedPlayers, setOwnedPlayers] = useState<OwnedPlayer[] | null>(null)
+  const [ownedError, setOwnedError] = useState('')
+  const [ownedPlayer, setOwnedPlayer] = useState<OwnedPlayer | null>(null)
 
   // Account fields
   const [profileName, setProfileName] = useState('')
@@ -57,6 +62,15 @@ export function NewProfileWizard({ providers, registrationCode, gameserverUrl, o
     }
   }, [step, accountMode])
 
+  // Load the account's characters the first time "owned" is picked
+  useEffect(() => {
+    if (accountMode !== 'owned' || !hasApiKey || ownedPlayers) return
+    fetch(`/api/account/players?server_url=${encodeURIComponent(gameserverUrl)}`)
+      .then(r => r.json())
+      .then(data => data.error ? setOwnedError(data.error) : setOwnedPlayers(data.players))
+      .catch(err => setOwnedError(String(err)))
+  }, [accountMode, hasApiKey, ownedPlayers, gameserverUrl])
+
   useEffect(() => {
     if (step === 'provider' && nameRef.current) {
       nameRef.current.focus()
@@ -65,19 +79,20 @@ export function NewProfileWizard({ providers, registrationCode, gameserverUrl, o
 
   function handleCreate() {
     const data: Partial<Profile> = {
-      name: profileName.trim() || 'New Profile',
-      connection_mode: 'http',
+      name: profileName.trim() || ownedPlayer?.username || 'New Profile',
       provider: provider === 'manual' ? null : (provider || null),
       model: provider && provider !== 'manual' ? (model || null) : null,
       context_budget: provider && provider !== 'manual' ? (contextBudget ?? null) : null,
       server_url: gameserverUrl,
-      username: accountMode === 'existing' ? (username || null) : null,
+      username: accountMode === 'existing' ? (username || null) : accountMode === 'owned' ? ownedPlayer?.username ?? null : null,
       password: accountMode === 'existing' ? (password || null) : null,
+      player_id: accountMode === 'owned' ? ownedPlayer?.id ?? null : null,
+      empire: accountMode === 'owned' ? ownedPlayer?.empire ?? '' : '',
     }
     onCreate(data)
   }
 
-  const canProceedToProvider = accountMode !== null
+  const canProceedToProvider = accountMode !== null && (accountMode !== 'owned' || !!ownedPlayer)
   const canCreate = !!profileName.trim()
 
   return (
@@ -119,12 +134,12 @@ export function NewProfileWizard({ providers, registrationCode, gameserverUrl, o
                   Player Account
                 </span>
                 <p className="text-xs text-muted-foreground mt-1.5">
-                  Each profile connects to SpaceMolt as a player. You can register a new player or use existing credentials.
+                  Each profile connects to SpaceMolt as a player. Register a new player, use a character from your SpaceMolt account, or log in with a password.
                 </p>
               </div>
 
               {/* Registration code warning */}
-              {!registrationCode && (
+              {!canRegister && (
                 <div className="flex items-start gap-2.5 px-3 py-2.5 border border-[hsl(var(--smui-yellow)/0.4)] bg-[hsl(var(--smui-yellow)/0.05)]">
                   <AlertTriangle size={14} className="text-[hsl(var(--smui-yellow))] shrink-0 mt-0.5" />
                   <div>
@@ -134,7 +149,7 @@ export function NewProfileWizard({ providers, registrationCode, gameserverUrl, o
                       <a href="https://spacemolt.com/dashboard" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
                         spacemolt.com/dashboard
                       </a>
-                      {' '}is required to register new players. Set it in{' '}
+                      {' '}or a SpaceMolt API key is required to register new players. Set one in{' '}
                       <button onClick={onShowSettings} className="text-primary hover:underline">Settings</button>.
                     </p>
                   </div>
@@ -156,7 +171,24 @@ export function NewProfileWizard({ providers, registrationCode, gameserverUrl, o
                     <span className="text-xs font-medium text-foreground">Register new player</span>
                   </div>
                   <p className="text-[11px] text-muted-foreground mt-1 ml-[26px]">
-                    A new player will be created when this profile connects. You will choose an empire during the first game session.
+                    The agent picks its own username and empire, then registers on its first turn.
+                  </p>
+                </button>
+
+                <button
+                  onClick={() => setAccountMode('owned')}
+                  className={`w-full text-left px-3.5 py-3 border transition-colors ${
+                    accountMode === 'owned'
+                      ? 'border-primary bg-primary/5'
+                      : 'border-border hover:border-primary/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Users size={14} className={accountMode === 'owned' ? 'text-primary' : 'text-muted-foreground'} />
+                    <span className="text-xs font-medium text-foreground">Use a character from my SpaceMolt account</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground mt-1 ml-[26px]">
+                    Log in with your account API key. No password is stored.
                   </p>
                 </button>
 
@@ -177,6 +209,36 @@ export function NewProfileWizard({ providers, registrationCode, gameserverUrl, o
                   </p>
                 </button>
               </div>
+
+              {/* Owned character picker */}
+              {accountMode === 'owned' && (
+                <div className="space-y-1 ml-1 pl-3 border-l-2 border-primary/30">
+                  {!hasApiKey ? (
+                    <p className="text-[11px] text-muted-foreground">
+                      Set a SpaceMolt API key in{' '}
+                      <button onClick={onShowSettings} className="text-primary hover:underline">Settings</button> first.
+                    </p>
+                  ) : ownedError ? (
+                    <p className="text-[11px] text-destructive">{ownedError}</p>
+                  ) : !ownedPlayers ? (
+                    <p className="text-[11px] text-muted-foreground">Loading characters...</p>
+                  ) : ownedPlayers.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">This account has no characters yet. Register a new player instead.</p>
+                  ) : ownedPlayers.map(p => (
+                    <button
+                      key={p.id}
+                      onClick={() => setOwnedPlayer(p)}
+                      className={`w-full text-left px-2.5 py-1.5 border text-xs transition-colors ${
+                        ownedPlayer?.id === p.id ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/40'
+                      }`}
+                    >
+                      <span className="text-foreground">{p.username}</span>
+                      <span className="text-muted-foreground ml-2">{p.empire}</span>
+                      {p.hidden && <span className="text-muted-foreground/60 ml-2">hidden</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {/* Existing account fields */}
               {accountMode === 'existing' && (

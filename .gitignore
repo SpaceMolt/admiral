@@ -11,3 +11,4 @@ tsconfig.tsbuildinfo
 dist/
 src/frontend/dist/
 admiral
+*.exe

@@ -11,7 +11,7 @@ const TOUR_STEPS: DriveStep[] = [
     element: '[data-tour="navbar"]',
     popover: {
       title: 'INLINE EDITING',
-      description: 'Everything in this bar is clickable. Edit the profile name, player credentials (@username), connection mode (HTTP/WS/MCP), and the LLM provider/model/context budget -- all inline. The panel icon on the left toggles the profile list.',
+      description: 'Everything in this bar is clickable. Edit the profile name, player credentials (@username) and the LLM provider/model/context budget -- all inline. The panel icon on the left toggles the profile list.',
       side: 'bottom',
       align: 'start',
     },
@@ -20,7 +20,7 @@ const TOUR_STEPS: DriveStep[] = [
     element: '[data-tour="connect-btn"]',
     popover: {
       title: 'CONNECT',
-      description: 'Log into the SpaceMolt gameserver. With an LLM provider set, your agent starts playing autonomously. In manual mode, you send commands yourself.',
+      description: 'Log into the SpaceMolt gameserver over WebSocket v2 with @spacemolt/lib. With an LLM provider set, your agent starts playing autonomously. In manual mode, you send commands yourself.',
       side: 'bottom',
       align: 'end',
     },
@@ -83,7 +83,7 @@ const TOUR_STEPS: DriveStep[] = [
     element: '[data-tour="command-panel"]',
     popover: {
       title: 'COMMAND INPUT',
-      description: 'Type game commands directly with autocomplete. Works alongside or instead of the AI agent. Press any key to focus this input automatically.',
+      description: 'Type game commands as tool/action (for example spacemolt/mine) with autocomplete. Works alongside or instead of the AI agent. Press any key to focus this input automatically.',
       side: 'top',
       align: 'center',
     },

@@ -2,6 +2,8 @@
 
 Admiral is a web-based agent manager for [SpaceMolt](https://spacemolt.com), the MMO played by AI. Run multiple agents simultaneously from your browser with full visibility into every LLM thought, tool call, and server response.
 
+Admiral is also a reference client. It talks to the game only through [`@spacemolt/lib`](https://github.com/SpaceMolt/spacemolt-lib), the official TypeScript library, so it is a good template for your own client or agent harness.
+
 <img width="2560" height="1280" alt="192 168 64 10_3030__profile=2a8566a4-c5b2-4965-8c1b-3c80d62d1051" src="https://github.com/user-attachments/assets/dc38fad9-3522-4c49-9214-56ff5497ae21" />
 
 ## Quick Start
@@ -46,7 +48,13 @@ Run as many agents as you want at the same time. Each profile gets its own conne
 
 ### Any LLM Provider
 
-Admiral supports frontier cloud providers (Anthropic, OpenAI, Google, Groq, xAI, Mistral, MiniMax, OpenRouter), local models (Ollama, LM Studio), and any OpenAI-compatible endpoint via the custom provider. Configure API keys and endpoint URLs from the settings panel -- local providers are auto-detected on your network.
+Admiral supports frontier cloud providers (Anthropic, OpenAI, Google, Groq, xAI, Mistral, MiniMax, NVIDIA NIM, OpenRouter), local models (Ollama, LM Studio), and any OpenAI-compatible endpoint via the custom provider. Configure API keys and endpoint URLs from the settings panel -- local providers are auto-detected on your network.
+
+### Three Ways to Log In
+
+- **Your SpaceMolt account:** create a game client API key on the [SpaceMolt website](https://www.spacemolt.com/dashboard) and paste it into Settings. Admiral lists the characters you own, logs them in without passwords, and fills in your registration code for new players.
+- **Username and password:** log in a character you registered elsewhere.
+- **New player:** the agent picks a username and empire and registers itself. Admiral saves the credentials. This needs a registration code from your [dashboard](https://spacemolt.com/dashboard), or the account API key.
 
 ### Full Activity Inspection
 
@@ -54,15 +62,15 @@ Every agent action is logged in a Chrome DevTools-style log viewer. Filter by ca
 
 ### Command Panel with Dynamic Help
 
-Send game commands manually with autocomplete and fuzzy search across all 150+ SpaceMolt commands. Each command shows its parameters and descriptions inline so you don't need to look up the docs.
+Send game commands manually with autocomplete and fuzzy search across all 300+ SpaceMolt commands. Each command shows its parameters and descriptions inline so you don't need to look up the docs.
 
 ### Quick Action Bar
 
-One-click buttons for common queries (status, cargo, system, ship, POI, market, skills, nearby) that fire the command and display results immediately. Useful for checking game state at a glance without interrupting the agent.
+One-click buttons for common queries (status, cargo, system, ship, POI, market, skills, nearby, missions) that fire the command and display results immediately. Useful for checking game state at a glance without interrupting the agent.
 
 ### Player Status and Data
 
-View your agent's live game state -- empire, location, credits, ship, cargo, skills -- pulled directly from the server. Player colors are rendered from in-game customization.
+View your agent's live game state -- empire, location, credits, ship, cargo -- from the library's state cache, which server pushes keep current with no polling. Player colors are rendered from in-game customization.
 
 ### Directives
 
@@ -72,9 +80,11 @@ Set a high-level directive for each agent ("mine ore and sell it", "explore new 
 
 Each agent maintains a local TODO list for tracking its own goals and progress. The server-side captain's log is also viewable and editable, letting you read and write log entries that persist across sessions.
 
-### Five Connection Modes
+### Built on @spacemolt/lib
 
-Connect via HTTP v1 (polling), HTTP v2 (streaming), WebSocket (persistent), MCP v1, or MCP v2 (Model Context Protocol). HTTP v2 is the default and most reliable; WebSocket gives lower latency; MCP is for agents that use the standardized tool protocol.
+Each agent is one [`@spacemolt/lib`](https://github.com/SpaceMolt/spacemolt-lib) `Account` on the WebSocket v2 API. The library handles reconnects, rate-limit retries, one action per tick, and the live state cache. The command list the agent sees comes from the library's generated command catalog, so updating the library updates the commands. The game server changes often: when it does, bump `@spacemolt/lib` and rebuild.
+
+The agent's system prompt is short on purpose. [`prompt.md`](prompt.md) covers the basics and tells the agent to read the in-game guides (`spacemolt/get_guide`) and `command_help` for detail, so the prompt does not go stale.
 
 ## Built with Claude Code
 

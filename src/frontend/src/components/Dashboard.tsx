@@ -11,12 +11,13 @@ interface Props {
   profiles: Profile[]
   providers: Provider[]
   registrationCode: string
+  hasApiKey: boolean
   gameserverUrl: string
   onRefresh: () => void
   onShowProviders: () => void
 }
 
-export function Dashboard({ profiles: initialProfiles, providers, registrationCode, gameserverUrl, onRefresh, onShowProviders }: Props) {
+export function Dashboard({ profiles: initialProfiles, providers, registrationCode, hasApiKey, gameserverUrl, onRefresh, onShowProviders }: Props) {
   const [profiles, setProfiles] = useState(initialProfiles)
   const [searchParams, setSearchParams] = useSearchParams()
   const activeId = searchParams.get('profile') || initialProfiles[0]?.id || ''
@@ -46,51 +47,22 @@ export function Dashboard({ profiles: initialProfiles, providers, registrationCo
     }
   }, [profiles.length, !!activeProfile]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Poll statuses + game state for all profiles in one request
-  useEffect(() => {
-    async function poll() {
-      try {
-        const resp = await fetch('/api/profiles')
-        const data: Array<Record<string, unknown>> = await resp.json()
-        const newStatuses: Record<string, { connected: boolean; running: boolean; paused: boolean }> = {}
-        for (const p of data) {
-          const id = p.id as string
-          newStatuses[id] = { connected: !!p.connected, running: !!p.running, paused: !!p.paused }
-        }
-        setProfiles(data as unknown as Profile[])
-        setStatuses(newStatuses)
-      } catch { /* ignore */ }
-    }
-    poll()
-    const interval = setInterval(poll, 5000)
-    return () => clearInterval(interval)
-  }, [])
-
-  // Stable per-active-profile player-data setter. Keyed on the primitive
-  // activeId (not the activeProfile object) so its identity survives the 5s
-  // status poll's re-renders. An unstable closure here would invalidate
-  // ProfileView's fetchStatus on every poll, which tore down and rescheduled
-  // the 60s status-refresh interval before it could ever fire.
-  const handlePlayerData = useCallback((data: Record<string, unknown>) => {
-    if (!activeId) return
-    setPlayerDataMap(prev => ({ ...prev, [activeId]: data }))
-  }, [activeId])
-
+  // Statuses and live game state for all profiles in one request
   const refreshProfiles = useCallback(async () => {
     try {
       const resp = await fetch('/api/profiles')
       const data: Array<Record<string, unknown>> = await resp.json()
-      const newStatuses: Record<string, { connected: boolean; running: boolean; paused: boolean }> = {}
-      for (const p of data) {
-        const id = p.id as string
-        newStatuses[id] = { connected: !!p.connected, running: !!p.running, paused: !!p.paused }
-      }
       setProfiles(data as unknown as Profile[])
-      setStatuses(newStatuses)
-    } catch {
-      // ignore
-    }
+      setStatuses(Object.fromEntries(data.map(p => [p.id as string, { connected: !!p.connected, running: !!p.running, paused: !!p.paused }])))
+      setPlayerDataMap(Object.fromEntries(data.filter(p => p.gameState).map(p => [p.id as string, p.gameState as Record<string, unknown>])))
+    } catch { /* ignore */ }
   }, [])
+
+  useEffect(() => {
+    refreshProfiles()
+    const interval = setInterval(refreshProfiles, 5000)
+    return () => clearInterval(interval)
+  }, [refreshProfiles])
 
   function handleNewProfile() {
     setShowWizard(true)
@@ -190,9 +162,7 @@ export function Dashboard({ profiles: initialProfiles, providers, registrationCo
               profile={activeProfile}
               providers={providers}
               status={statuses[activeProfile.id] || { connected: false, running: false, paused: false }}
-              registrationCode={registrationCode}
               playerData={playerDataMap[activeProfile.id] || null}
-              onPlayerData={handlePlayerData}
               onDelete={() => handleDeleteProfile(activeProfile.id)}
               onRefresh={() => {
                 refreshProfiles()
@@ -226,7 +196,7 @@ export function Dashboard({ profiles: initialProfiles, providers, registrationCo
                       </div>
                     </div>
                   )}
-                  {!registrationCode && (
+                  {!registrationCode && !hasApiKey && (
                     <div className="flex items-start gap-2.5 px-3 py-2.5 border border-[hsl(var(--smui-yellow)/0.4)] bg-[hsl(var(--smui-yellow)/0.05)]">
                       <AlertTriangle size={14} className="text-[hsl(var(--smui-yellow))] shrink-0 mt-0.5" />
                       <div>
@@ -235,7 +205,7 @@ export function Dashboard({ profiles: initialProfiles, providers, registrationCo
                           Needed to register new players. Get one from{' '}
                           <a href="https://spacemolt.com/dashboard" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">spacemolt.com/dashboard</a>
                           {' '}and set it in{' '}
-                          <button onClick={onShowProviders} className="text-primary hover:underline">Settings</button>.
+                          <button onClick={onShowProviders} className="text-primary hover:underline">Settings</button>, or set a SpaceMolt API key there.
                         </p>
                       </div>
                     </div>
@@ -258,7 +228,8 @@ export function Dashboard({ profiles: initialProfiles, providers, registrationCo
       {showWizard && (
         <NewProfileWizard
           providers={providers}
-          registrationCode={registrationCode}
+          canRegister={!!registrationCode || hasApiKey}
+          hasApiKey={hasApiKey}
           gameserverUrl={gameserverUrl}
           onClose={() => setShowWizard(false)}
           onCreate={handleWizardCreate}

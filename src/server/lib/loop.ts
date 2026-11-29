@@ -1,6 +1,6 @@
 import { complete } from '@mariozechner/pi-ai'
 import type { Model, Context, AssistantMessage, ToolCall, Message } from '@mariozechner/pi-ai'
-import type { GameConnection } from './connections/interface'
+import type { GameSession } from './tools'
 import type { LogFn } from './tools'
 import { executeTool } from './tools'
 
@@ -31,7 +31,7 @@ export interface CompactionState {
 export async function runAgentTurn(
   model: Model<any>,
   context: Context,
-  connection: GameConnection,
+  game: GameSession,
   profileId: string,
   log: LogFn,
   todo: { value: string },
@@ -153,7 +153,7 @@ export async function runAgentTurn(
 
     if (reasoning) log('llm_thought', reasoning)
 
-    const toolCtx = { connection, profileId, log, todo: todo.value }
+    const toolCtx = { game, profileId, log, todo: todo.value }
 
     let showedReason = false
     for (const toolCall of toolCalls) {

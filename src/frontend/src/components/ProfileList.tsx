@@ -10,12 +10,6 @@ interface Props {
   onNew: () => void
 }
 
-const MODE_LABELS: Record<string, string> = {
-  http: 'HTTP',
-  websocket: 'WS',
-  mcp: 'MCP',
-}
-
 async function batchAction(action: 'connect_llm' | 'disconnect') {
   try {
     await fetch('/api/profiles/batch', {
@@ -56,6 +50,7 @@ export function ProfileList({ profiles, activeId, statuses, playerDataMap, onSel
 
           const pd = playerDataMap[p.id]
           const player = pd?.player as Record<string, unknown> | undefined
+          const location = pd?.location as Record<string, unknown> | undefined
 
           return (
             <button
@@ -81,9 +76,6 @@ export function ProfileList({ profiles, activeId, statuses, playerDataMap, onSel
                 ) : (
                   <Bot size={10} className="text-muted-foreground" />
                 )}
-                <span className="text-[10px] text-muted-foreground uppercase tracking-[1.5px]">
-                  {MODE_LABELS[p.connection_mode] || p.connection_mode}
-                </span>
                 {p.username && (
                   <span className="text-[10px] text-muted-foreground/60 truncate">
                     {p.username}
@@ -94,7 +86,7 @@ export function ProfileList({ profiles, activeId, statuses, playerDataMap, onSel
                 <div className="mt-1 ml-4 text-[9px] text-muted-foreground/70 leading-relaxed">
                   <span className="text-[hsl(var(--smui-yellow))]">{Number(player.credits || 0).toLocaleString()}c</span>
                   {' '}
-                  <span>{String(player.current_poi || player.current_system || '')}</span>
+                  <span>{String(location?.poi_name || location?.system_name || '')}</span>
                   {player.empire ? (
                     <>
                       {' '}

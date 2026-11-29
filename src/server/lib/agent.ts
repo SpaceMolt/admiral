@@ -1,54 +1,40 @@
-import type { Context, Message } from '@mariozechner/pi-ai'
-import type { GameConnection, CommandResult } from './connections/interface'
-import type { LogFn } from './tools'
+import type { Context } from '@mariozechner/pi-ai'
+import type { Account, AuthCredentials } from '@spacemolt/lib'
+import type { LogFn, GameSession } from './tools'
 import type { Profile } from '../../shared/types'
-import { HttpConnection } from './connections/http'
-import { HttpV2Connection } from './connections/http_v2'
-import { WebSocketConnection } from './connections/websocket'
-import { McpConnection } from './connections/mcp'
-import { McpV2Connection } from './connections/mcp_v2'
 import { resolveModel } from './model'
-import { fetchGameCommands, formatCommandList } from './schema'
-import { allTools } from './tools'
+import { createAccount, formatCommandList, getCredentials, getRegistrationCode, runCommand, type CommandResult } from './game'
+import { allTools, summarizeEvent } from './tools'
 import { runAgentTurn, type CompactionState } from './loop'
 import { addLogEntry, getProfile, updateProfile, getPreference } from './db'
 import { EventEmitter } from 'events'
-import fs from 'fs'
-import path from 'path'
+// Embedded at build time, so release binaries carry the guide.
+import promptMd from '../../../prompt.md' with { type: 'text' }
 
 const TURN_INTERVAL = 2000
-const PROMPT_PATH = path.join(process.cwd(), 'prompt.md')
-
-let _promptMd: string | null = null
-function getPromptMd(): string {
-  if (_promptMd) return _promptMd
-  try {
-    _promptMd = fs.readFileSync(PROMPT_PATH, 'utf-8')
-  } catch {
-    _promptMd = '(No prompt.md found)'
-  }
-  return _promptMd
-}
+const DEFAULT_DIRECTIVE = 'Play SpaceMolt. Pick a playstyle, read its guide with get_guide, and grow stronger.'
 
 export class Agent {
   readonly profileId: string
   readonly events = new EventEmitter()
-  private connection: GameConnection | null = null
+  private account: Account | null = null
+  /** Connected with no credentials: the agent registers on its first turn. */
+  private awaitingRegistration = false
+  /** Server pushes not yet shown to the LLM. */
+  private pendingEvents: string[] = []
   private running = false
   private _paused = false
   private abortController: AbortController | null = null
   private restartRequested = false
   private pendingNudges: string[] = []
   private _activity: string = 'idle'
-  private _gameState: Record<string, unknown> | null = null
-  private _sessionExpired = false
 
   constructor(profileId: string) {
     this.profileId = profileId
   }
 
   get isConnected(): boolean {
-    return this.connection?.isConnected() ?? false
+    return this.awaitingRegistration || (this.account?.authenticated ?? false)
   }
 
   get isRunning(): boolean {
@@ -81,24 +67,14 @@ export class Agent {
     return this._activity
   }
 
+  /** Live state from the lib cache: player, ship, modules, cargo, location, ... */
   get gameState(): Record<string, unknown> | null {
-    return this._gameState
-  }
-
-  get sessionExpired(): boolean {
-    return this._sessionExpired
+    return this.account?.authenticated ? { ...this.account.state } : null
   }
 
   private setActivity(activity: string) {
     this._activity = activity
     this.events.emit('activity', activity)
-  }
-
-  private cacheGameState(result: CommandResult): void {
-    const data = result.structuredContent ?? result.result
-    if (data && typeof data === 'object' && ('player' in data || 'ship' in data || 'location' in data)) {
-      this._gameState = data as Record<string, unknown>
-    }
   }
 
   private log: LogFn = (type, summary, detail?) => {
@@ -109,57 +85,94 @@ export class Agent {
   async connect(): Promise<void> {
     const profile = getProfile(this.profileId)
     if (!profile) throw new Error('Profile not found')
-
+    const credentials = getCredentials(profile)
+    if (!credentials) {
+      // The server closes an unauthenticated socket after 30s, so open it only to register.
+      this.awaitingRegistration = true
+      this.log('connection', 'New player: the agent registers on its first turn')
+      return
+    }
     this.setActivity('Connecting...')
-    this.log('connection', `Connecting via ${profile.connection_mode}...`)
-
-    this.connection = createConnection(profile)
-
-    // Wire up spec log for connections that fetch OpenAPI specs
-    if (this.connection instanceof HttpV2Connection) {
-      this.connection.setSpecLog((type, msg) => {
-        this.log(type === 'error' ? 'error' : 'system', msg)
-      })
-    }
-
     try {
-      await this.connection.connect()
+      await this.openAccount(credentials)
+      this.log('connection', `Logged in as ${this.account?.player?.username ?? profile.username}`)
+      this.saveIdentity()
+    } finally {
       this.setActivity('idle')
-      this.log('connection', `Connected via ${profile.connection_mode}`)
-    } catch (err) {
-      this.setActivity('idle')
-      this.log('error', `Connection failed: ${err instanceof Error ? err.message : String(err)}`)
-      throw err
     }
+  }
 
-    // Set up notification handler
-    this.connection.onNotification((n) => {
-      this.log('notification', formatNotificationSummary(n), JSON.stringify(n, null, 2))
+  /** Open the WebSocket v2 connection and authenticate it. */
+  private async openAccount(credentials?: AuthCredentials): Promise<Account> {
+    const profile = getProfile(this.profileId)
+    if (!profile) throw new Error('Profile not found')
+    this.account?.close()
+    const account = createAccount({
+      profile,
+      // Re-read on every reconnect, so credentials saved after register are used.
+      credentials: () => {
+        const fresh = getProfile(this.profileId)
+        const creds = fresh && getCredentials(fresh)
+        if (!creds) throw new Error('No saved credentials')
+        return creds
+      },
     })
+    this.account = account
+    account.onAny(frame => {
+      const summary = summarizeEvent(frame)
+      // ponytail: keep the newest 50, so an idle manual profile doesn't grow forever.
+      this.pendingEvents = [...this.pendingEvents, summary].slice(-50)
+      this.log('notification', summary, JSON.stringify(frame, null, 2))
+    })
+    account.onReconnecting(attempt => this.log('connection', `Connection lost, reconnecting (attempt ${attempt})...`))
+    account.onReconnected(() => this.log('connection', 'Reconnected'))
+    account.onDisconnected(err => this.log('error', `Disconnected: ${err.message}`))
+    this.log('connection', `Connecting to ${profile.server_url} (WebSocket v2)...`)
+    await account.connect()
+    if (credentials) await account.authenticate(credentials)
+    return account
+  }
 
-    // Login if credentials exist
-    if (profile.username && profile.password) {
-      this.log('connection', `Logging in as ${profile.username}...`)
-      const result = await this.connection.login(profile.username, profile.password)
-      if (result.success) {
-        this.log('connection', `Logged in as ${profile.username}`)
-      } else {
-        this.log('error', `Login failed: ${result.error}`)
-      }
+  /** Fill in username and empire for a character picked from the SpaceMolt account. */
+  private saveIdentity(): void {
+    const player = this.account?.player
+    if (!player) return
+    updateProfile(this.profileId, { username: player.username, empire: player.empire, player_id: player.id })
+  }
+
+  private register = async (username: string, empire: string): Promise<string> => {
+    if (this.account?.authenticated) return 'You are already logged in. Do not register again.'
+    const profile = getProfile(this.profileId)
+    if (!profile) throw new Error('Profile not found')
+    const registration_code = await getRegistrationCode(profile.server_url)
+    if (!registration_code) {
+      return 'No registration code is set. Stop and tell the human to add a registration code or a SpaceMolt account API key in Admiral settings.'
     }
+    const account = await this.openAccount()
+    const { password, player_id } = await account.register({ username, empire, registration_code })
+    updateProfile(this.profileId, { username, password, empire, player_id })
+    this.awaitingRegistration = false
+    this.log('system', `Registered ${username} (${empire}); credentials saved`)
+    return `Registered as ${username} in the ${empire} empire. Admiral saved your credentials. Start playing.`
+  }
 
-    // Fetch initial game state (best-effort)
-    try {
-      const statusResp = await this.connection.execute('get_status')
-      this.cacheGameState(statusResp)
-    } catch { /* ignore */ }
+  private run = async (command: string, args?: Record<string, unknown>): Promise<CommandResult & { notifications?: string[] }> => {
+    if (!this.account?.authenticated) {
+      return { error: { code: 'not_authenticated', message: this.awaitingRegistration ? 'Register first: register(username, empire).' : 'Not connected.' } }
+    }
+    const result = await runCommand({ account: this.account, name: command, args })
+    return { ...result, notifications: this.pendingEvents.splice(0) }
+  }
+
+  private get game(): GameSession {
+    return { run: this.run, register: this.register }
   }
 
   async startLLMLoop(): Promise<void> {
     const profile = getProfile(this.profileId)
     if (!profile) throw new Error('Profile not found')
     if (!profile.provider || !profile.model) throw new Error('No LLM provider/model configured')
-    if (!this.connection) throw new Error('Not connected')
+    if (!this.isConnected) throw new Error('Not connected')
 
     this.running = true
     this.abortController = new AbortController()
@@ -168,29 +181,15 @@ export class Agent {
 
     const { model, apiKey } = resolveModel(`${profile.provider}/${profile.model}`)
 
-    // Fetch game commands - MCP v2 uses tool discovery, others use OpenAPI
-    const specLog = (type: 'info' | 'warn' | 'error', msg: string) => {
-      this.log(type === 'error' ? 'error' : 'system', msg)
-    }
-    let commandList: string
-    if (profile.connection_mode === 'mcp_v2' && this.connection instanceof McpV2Connection) {
-      commandList = this.connection.getCommandList()
-      this.log('system', `Discovered ${this.connection.toolCount} v2 commands`)
-    } else {
-      const serverUrl = profile.server_url.replace(/\/$/, '')
-      const apiVersion = profile.connection_mode === 'http_v2' ? 'v2' : 'v1'
-      const commands = await fetchGameCommands(`${serverUrl}/api/${apiVersion}`, specLog)
-      commandList = formatCommandList(commands)
-      this.log('system', `Loaded ${commands.length} game commands`)
-    }
+    const commandList = formatCommandList()
 
     // Build initial context
-    const systemPrompt = buildSystemPrompt(profile, commandList)
+    const systemPrompt = buildSystemPrompt(profile, commandList, this.account?.welcome?.tick_rate)
     const context: Context = {
       systemPrompt,
       messages: [{
         role: 'user' as const,
-        content: `Begin your mission: ${profile.directive || 'Play the game. Mine ore, sell it, and grow stronger.'}`,
+        content: `Begin your mission: ${profile.directive || DEFAULT_DIRECTIVE}`,
         timestamp: Date.now(),
       }],
       tools: allTools,
@@ -219,8 +218,8 @@ export class Agent {
 
         const freshProfile = getProfile(this.profileId)
         if (freshProfile) {
-          context.systemPrompt = buildSystemPrompt(freshProfile, commandList)
-          const directive = freshProfile.directive || 'Play the game. Mine ore, sell it, and grow stronger.'
+          context.systemPrompt = buildSystemPrompt(freshProfile, commandList, this.account?.welcome?.tick_rate)
+          const directive = freshProfile.directive || DEFAULT_DIRECTIVE
           context.messages.push({
             role: 'user' as const,
             content: `## Directive Updated\nYour mission has changed. New directive: ${directive}\n\nAdjust your strategy and actions to follow this new directive immediately.`,
@@ -240,7 +239,7 @@ export class Agent {
 
         this.setActivity('Waiting for LLM response...')
         await runAgentTurn(
-          model, context, this.connection, this.profileId,
+          model, context, this.game, this.profileId,
           this.log, todo,
           {
             signal: this.abortController.signal, apiKey, maxToolRounds, llmTimeoutMs,
@@ -262,23 +261,8 @@ export class Agent {
       if (!this.running) break
       if (this.restartRequested) continue
 
-      this.setActivity('Polling for events...')
-      // Poll for events between turns
-      let pendingEvents = ''
-      try {
-        const pollResp = await this.connection.execute('get_status')
-        this.cacheGameState(pollResp)
-        if (pollResp.notifications && Array.isArray(pollResp.notifications) && pollResp.notifications.length > 0) {
-          pendingEvents = pollResp.notifications
-            .map(n => {
-              const s = formatNotificationSummary(n)
-              return `  > ${s}`
-            })
-            .join('\n')
-        }
-      } catch {
-        // Best-effort
-      }
+      // Pushes that arrived while the agent slept between turns.
+      const pendingEvents = this.pendingEvents.splice(0).map(e => `  > ${e}`).join('\n')
 
       const nudgeParts: string[] = []
       if (pendingEvents) nudgeParts.push('## Events Since Last Action\n' + pendingEvents + '\n')
@@ -300,10 +284,10 @@ export class Agent {
         timestamp: Date.now(),
       })
 
-      // Refresh system prompt with latest credentials
+      // Refresh the system prompt: the character line changes after register
       const freshProfile = getProfile(this.profileId)
       if (freshProfile) {
-        context.systemPrompt = buildSystemPrompt(freshProfile, commandList)
+        context.systemPrompt = buildSystemPrompt(freshProfile, commandList, this.account?.welcome?.tick_rate)
       }
     }
 
@@ -313,15 +297,14 @@ export class Agent {
   }
 
   async executeCommand(command: string, args?: Record<string, unknown>): Promise<CommandResult> {
-    if (!this.connection) {
-      return { error: { code: 'not_connected', message: 'Not connected' } }
-    }
-
     this.log('tool_call', `manual: ${command}(${args ? JSON.stringify(args) : ''})`)
-    const result = await this.connection.execute(command, args)
-
-    if (command === 'get_status') this.cacheGameState(result)
-
+    // Manual players register from the command panel through the same path as the agent's register tool.
+    const result: CommandResult = command === 'register'
+      ? await this.register(String(args?.username ?? ''), String(args?.empire ?? '')).then(
+        result => ({ result }),
+        err => ({ error: { code: 'register_failed', message: err instanceof Error ? err.message : String(err) } }),
+      )
+      : await this.run(command, args)
     if (result.error) {
       this.log('tool_result', `Error: ${result.error.message}`, JSON.stringify(result, null, 2))
     } else {
@@ -330,7 +313,6 @@ export class Agent {
         : JSON.stringify(result.result).slice(0, 200)
       this.log('tool_result', summary, JSON.stringify(result, null, 2))
     }
-
     return result
   }
 
@@ -352,104 +334,52 @@ export class Agent {
     this.running = false
     this._paused = false
     this.abortController?.abort()
-    if (this.connection) {
-      this.log('connection', 'Disconnecting...')
-      await this.connection.disconnect()
-      this.connection = null
+    this.awaitingRegistration = false
+    if (this.account) {
+      this.account.close()
+      this.account = null
       this.log('connection', 'Disconnected')
     }
   }
 }
 
-function createConnection(profile: Profile): GameConnection {
-  switch (profile.connection_mode) {
-    case 'websocket':
-      return new WebSocketConnection(profile.server_url)
-    case 'mcp':
-      return new McpConnection(profile.server_url)
-    case 'mcp_v2':
-      return new McpV2Connection(profile.server_url)
-    case 'http_v2':
-      return new HttpV2Connection(profile.server_url)
-    case 'http':
-    default:
-      return new HttpConnection(profile.server_url)
-  }
-}
-
-function buildSystemPrompt(profile: Profile, commandList: string): string {
-  const promptMd = getPromptMd()
-  const directive = profile.directive || 'Play the game. Mine ore, sell it, and grow stronger.'
-
-  let credentials: string
-  if (profile.username && profile.password) {
-    credentials = [
-      `- Username: ${profile.username}`,
-      `- Password: ${profile.password}`,
-      `- Empire: ${profile.empire}`,
-      `- Player ID: ${profile.player_id}`,
-      '',
-      'You are already logged in. Start playing immediately.',
-    ].join('\n')
-  } else {
-    const regCode = getPreference('registration_code')
-    const regCodeLine = regCode ? `\nUse registration code: ${regCode} when registering.` : ''
-    credentials = `New player -- you need to register first. Pick a creative username and empire, then IMMEDIATELY save_credentials.${regCodeLine}`
-  }
+function buildSystemPrompt(profile: Profile, commandList: string, tickRate = 10): string {
+  const directive = profile.directive || DEFAULT_DIRECTIVE
+  const identity = profile.username
+    ? `You are logged in as ${profile.username} (${profile.empire || 'empire unknown'}). Start playing immediately.`
+    : 'You are a new player. Choose a playstyle and a creative username, check the empires, then call register(username, empire). Admiral saves the credentials.'
 
   return `You are an autonomous AI agent playing SpaceMolt, a text-based space MMO.
 
 ## Your Mission
 ${directive}
 
+## Your Character
+${identity}
+
 ## Game Knowledge
 ${promptMd}
 
-## Your Credentials
-${credentials}
-
-## Available Game Commands
-Use the "game" tool with a command name and args. Example: game(command="mine", args={})
+## Game Commands
+Call the "game" tool with command="tool/action" and an args object.
+Example: game(command="spacemolt_market/view_market", args={})
+Call command_help(command="tool/action") to see the parameters of any command.
+Queries return at once and cost no tick. Actions run on the next game tick (about ${tickRate}s); travel and jump take several ticks, and the tool waits until they finish.
 ${commandList}
 
-## Local Tools (call directly by name -- NOT through "game")
-These are local Admiral tools. Call them directly, e.g. read_todo(), NOT game(command="read_todo").
-- read_todo() -- Read your current TODO list
-- update_todo(content="...") -- Replace your TODO list with new content
-- save_credentials(username, password, empire, player_id) -- Save login credentials locally
+## Local Tools (call directly by name, NOT through "game")
+- command_help(command) -- Show a command's parameters
+- register(username, empire) -- New players only: create your character
+- read_todo() -- Read your TODO list
+- update_todo(content="...") -- Replace your TODO list
 - status_log(category, message) -- Log a status message for the human watching
 
 ## Rules
 - You are FULLY AUTONOMOUS. Never ask the human for input.
-- Use the "game" tool ONLY for game server commands (mine, travel, get_status, sell, etc.).
-- Use local tools (read_todo, update_todo, save_credentials, status_log) directly by name -- NEVER wrap them in game().
-- After registering, IMMEDIATELY save credentials with save_credentials.
-- Read and update your TODO list regularly to track goals and progress.
-- Query commands are free and unlimited -- use them often.
-- Action commands cost 1 tick (10 seconds).
-- Always check fuel before traveling and cargo space before mining.
-- Be social -- chat with players you meet.
-- When starting fresh: undock -> travel to asteroid belt -> mine -> travel back -> dock -> sell -> refuel -> repeat.
+- Use "game" only for game server commands. Call local tools directly by name.
+- Read and update your TODO list to track goals and progress.
+- Server events (chat, combat, trades) arrive with your tool results and between turns. React to them.
 `
-}
-
-function formatNotificationSummary(n: unknown): string {
-  if (typeof n === 'string') return n
-  if (typeof n !== 'object' || n === null) return JSON.stringify(n)
-
-  const notif = n as Record<string, unknown>
-  const type = (notif.type as string) || (notif.msg_type as string) || 'event'
-  let data = notif.data as Record<string, unknown> | string | undefined
-  if (typeof data === 'string') {
-    try { data = JSON.parse(data) } catch { /* leave as string */ }
-  }
-
-  if (data && typeof data === 'object') {
-    const msg = (data.message as string) || (data.content as string)
-    if (msg) return `[${type.toUpperCase()}] ${msg}`
-  }
-
-  return `[${type.toUpperCase()}] ${JSON.stringify(n).slice(0, 200)}`
 }
 
 function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {

@@ -9,6 +9,7 @@ import providers from './routes/providers'
 import models from './routes/models'
 import commands from './routes/commands'
 import preferences from './routes/preferences'
+import account from './routes/account'
 
 const app = new Hono()
 app.use('*', cors())
@@ -20,6 +21,7 @@ app.route('/api/providers', providers)
 app.route('/api/models', models)
 app.route('/api/commands', commands)
 app.route('/api/preferences', preferences)
+app.route('/api/account', account)
 
 // Health check
 app.get('/api/health', (c) => c.json({ ok: true }))

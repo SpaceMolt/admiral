@@ -1,6 +1,6 @@
 import { Type, StringEnum } from '@mariozechner/pi-ai'
 import type { Tool } from '@mariozechner/pi-ai'
-import type { GameConnection } from './connections/interface'
+import { describeCommand, type CommandResult } from './game'
 import { updateProfile } from './db'
 
 // --- Tool Definitions ---
@@ -8,20 +8,25 @@ import { updateProfile } from './db'
 export const allTools: Tool[] = [
   {
     name: 'game',
-    description: 'Execute a SpaceMolt game command. See the system prompt for available commands.',
+    description: 'Run a SpaceMolt game command. See the system prompt for the command list.',
     parameters: Type.Object({
-      command: Type.String({ description: 'The game command name (e.g. mine, travel, get_status)' }),
+      command: Type.String({ description: 'The command as "tool/action" (e.g. spacemolt/mine, spacemolt_market/view_market). A bare action works when only one tool has it.' }),
       args: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: 'Command arguments as key-value pairs' })),
     }),
   },
   {
-    name: 'save_credentials',
-    description: 'Save your login credentials locally. Do this IMMEDIATELY after registering!',
+    name: 'command_help',
+    description: 'Show the parameters of a game command.',
     parameters: Type.Object({
-      username: Type.String({ description: 'Your username' }),
-      password: Type.String({ description: 'Your password (256-bit hex)' }),
-      empire: Type.String({ description: 'Your empire' }),
-      player_id: Type.String({ description: 'Your player ID' }),
+      command: Type.String({ description: 'The command as "tool/action"' }),
+    }),
+  },
+  {
+    name: 'register',
+    description: 'Register a new SpaceMolt player. Admiral saves the credentials for you.',
+    parameters: Type.Object({
+      username: Type.String({ description: 'Unique username, 3-24 characters' }),
+      empire: StringEnum(['solarian', 'voidborn', 'crimson', 'nebula', 'outerrim'], { description: 'Starting empire' }),
     }),
   },
   {
@@ -48,14 +53,20 @@ export const allTools: Tool[] = [
   },
 ]
 
-const LOCAL_TOOLS = new Set(['save_credentials', 'update_todo', 'read_todo', 'status_log'])
+const LOCAL_TOOLS = new Set(['command_help', 'register', 'update_todo', 'read_todo', 'status_log'])
 
 const MAX_RESULT_CHARS = 4000
 
 export type LogFn = (type: string, summary: string, detail?: string) => void
 
+/** What the tools need from the agent's game session. */
+export interface GameSession {
+  run: (command: string, args?: Record<string, unknown>) => Promise<CommandResult & { notifications?: unknown[] }>
+  register: (username: string, empire: string) => Promise<string>
+}
+
 interface ToolContext {
-  connection: GameConnection
+  game: GameSession
   profileId: string
   log: LogFn
   todo: string
@@ -88,7 +99,7 @@ export async function executeTool(
   if (name === 'game') {
     command = String(args.command || '')
     commandArgs = args.args as Record<string, unknown> | undefined
-    if (!command) return 'Error: missing \'command\' argument'
+    if (!command) return "Error: missing 'command' argument"
   } else {
     command = name
     commandArgs = Object.keys(args).length > 0 ? args : undefined
@@ -98,7 +109,7 @@ export async function executeTool(
   ctx.log('tool_call', `game(${command}${fmtArgs ? ', ' + fmtArgs : ''})`)
 
   try {
-    const resp = await ctx.connection.execute(command, commandArgs && Object.keys(commandArgs).length > 0 ? commandArgs : undefined)
+    const resp = await ctx.game.run(command, commandArgs && Object.keys(commandArgs).length > 0 ? commandArgs : undefined)
 
     if (resp.error) {
       const errMsg = `Error: [${resp.error.code}] ${resp.error.message}`
@@ -117,23 +128,18 @@ export async function executeTool(
   }
 }
 
-function executeLocalTool(name: string, args: Record<string, unknown>, ctx: ToolContext): string {
+async function executeLocalTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<string> {
   switch (name) {
-    case 'save_credentials': {
-      const creds = {
-        username: String(args.username),
-        password: String(args.password),
-        empire: String(args.empire),
-        player_id: String(args.player_id),
+    case 'command_help':
+      return describeCommand(String(args.command ?? ''))
+    case 'register': {
+      try {
+        return await ctx.game.register(String(args.username ?? ''), String(args.empire ?? ''))
+      } catch (err) {
+        const msg = `Registration failed: ${err instanceof Error ? err.message : String(err)}`
+        ctx.log('error', msg)
+        return msg
       }
-      updateProfile(ctx.profileId, {
-        username: creds.username,
-        password: creds.password,
-        empire: creds.empire,
-        player_id: creds.player_id,
-      })
-      ctx.log('system', `Credentials saved for ${creds.username}`)
-      return `Credentials saved successfully for ${creds.username}.`
     }
     case 'update_todo': {
       ctx.todo = String(args.content)
@@ -178,55 +184,22 @@ function formatArgs(args: Record<string, unknown>): string {
 }
 
 function formatToolResult(name: string, result: unknown, notifications?: unknown[]): string {
-  const parts: string[] = []
-  if (notifications && Array.isArray(notifications) && notifications.length > 0) {
-    parts.push('Notifications:')
-    for (const n of notifications) {
-      const parsed = parseNotification(n)
-      if (parsed) parts.push(`  > [${parsed.tag}] ${parsed.text}`)
-    }
-    parts.push('')
-  }
-  if (typeof result === 'string') {
-    parts.push(result)
-  } else {
-    parts.push(jsonToYaml(result))
-  }
-  return parts.join('\n')
+  const events = (notifications ?? []).map(n => `  > ${String(n)}`)
+  const body = typeof result === 'string' ? result : jsonToYaml(result)
+  return events.length ? ['Notifications:', ...events, '', body].join('\n') : body
 }
 
-function parseNotification(n: unknown): { tag: string; text: string } | null {
-  if (typeof n === 'string') return { tag: 'EVENT', text: n }
-  if (typeof n !== 'object' || n === null) return null
-
-  const notif = n as Record<string, unknown>
-  const type = notif.type as string | undefined
-  const msgType = notif.msg_type as string | undefined
-  let data = notif.data as Record<string, unknown> | string | undefined
-
-  if (typeof data === 'string') {
-    try { data = JSON.parse(data) as Record<string, unknown> } catch { /* leave as string */ }
+/** One line for a server push frame ({ type: msg_type, payload }). */
+export function summarizeEvent({ type = 'event', payload }: { type?: string; payload?: unknown }): string {
+  const data = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  if (type === 'chat_message') {
+    const { channel = '?', sender = 'Unknown', content = '' } = data as Record<string, string>
+    if (sender === '[ADMIN]') return `[BROADCAST] ${content}`
+    if (channel === 'private') return `[DM from ${sender}] ${content}`
+    return `[CHAT ${channel.toUpperCase()}] ${sender}: ${content}`
   }
-
-  if (msgType === 'chat_message' && data && typeof data === 'object') {
-    const channel = (data.channel as string) || '?'
-    const sender = (data.sender as string) || 'Unknown'
-    const content = (data.content as string) || ''
-    if (sender === '[ADMIN]') return { tag: 'BROADCAST', text: content }
-    if (channel === 'private') return { tag: `DM from ${sender}`, text: content }
-    return { tag: `CHAT ${channel.toUpperCase()}`, text: `${sender}: ${content}` }
-  }
-
-  const tag = (type || msgType || 'EVENT').toUpperCase()
-  let message: string
-  if (data && typeof data === 'object') {
-    message = (data.message as string) || (data.content as string) || JSON.stringify(data)
-  } else if (typeof data === 'string') {
-    message = data
-  } else {
-    message = (notif.message as string) || JSON.stringify(n)
-  }
-  return { tag, text: message }
+  const text = typeof payload === 'string' ? payload : (data.message as string) || (data.content as string) || JSON.stringify(payload ?? {})
+  return `[${type.toUpperCase()}] ${truncate(text, 300)}`
 }
 
 function jsonToYaml(value: unknown, indent: number = 0): string {

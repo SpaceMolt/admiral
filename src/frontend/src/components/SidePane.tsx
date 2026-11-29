@@ -45,10 +45,10 @@ export function SidePane({ profileId, todo: initialTodo, connected, playerData, 
       const resp = await fetch(`/api/profiles/${profileId}/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: 'captains_log_list' }),
+        body: JSON.stringify({ command: 'spacemolt_social/captains_log_list' }),
       })
       const data = await resp.json()
-      const result = data.result || data
+      const result = data.structuredContent ?? data.result ?? {}
 
       if (!result.total_count || result.total_count === 0) {
         captainsLogCache.set(profileId, [])
@@ -66,13 +66,13 @@ export function SidePane({ profileId, todo: initialTodo, connected, playerData, 
           fetch(`/api/profiles/${profileId}/command`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: 'captains_log_list', args: { index: i } }),
+            body: JSON.stringify({ command: 'spacemolt_social/captains_log_list', args: { index: i } }),
           }).then(r => r.json()).catch(() => null)
         )
       }
       const results = await Promise.all(promises)
       for (const r of results) {
-        const entry = r?.result?.entry || r?.entry
+        const entry = (r?.structuredContent ?? r?.result)?.entry
         if (entry) entries.push(entry)
       }
 
@@ -112,7 +112,7 @@ export function SidePane({ profileId, todo: initialTodo, connected, playerData, 
       await fetch(`/api/profiles/${profileId}/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: 'set_status', args: { status_message: '' } }),
+        body: JSON.stringify({ command: 'spacemolt_social/set_status', args: { content: '' } }),
       })
       onRefreshStatus?.()
     } catch { /* ignore */ }

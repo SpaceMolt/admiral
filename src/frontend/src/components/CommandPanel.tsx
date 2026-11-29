@@ -97,11 +97,9 @@ interface Props {
   onSend: (command: string, args?: Record<string, unknown>) => void
   disabled: boolean
   commandInputRef?: React.RefObject<HTMLInputElement | null>
-  serverUrl?: string
-  connectionMode?: string
 }
 
-export function CommandPanel({ profileId, onSend, disabled, commandInputRef, serverUrl, connectionMode }: Props) {
+export function CommandPanel({ profileId, onSend, disabled, commandInputRef }: Props) {
   const [command, setCommand] = useState('')
   const [argsStr, setArgsStr] = useState('')
   const [historyIndex, setHistoryIndex] = useState(-1)
@@ -114,15 +112,13 @@ export function CommandPanel({ profileId, onSend, disabled, commandInputRef, ser
 
   // Fetch commands from API
   useEffect(() => {
-    const url = serverUrl || 'https://game.spacemolt.com'
-    const apiVersion = connectionMode === 'http_v2' || connectionMode === 'mcp_v2' ? 'v2' : 'v1'
-    fetch(`/api/commands?server_url=${encodeURIComponent(url)}&api_version=${apiVersion}`)
+    fetch('/api/commands')
       .then(r => r.json())
       .then(data => {
         if (Array.isArray(data) && data.length > 0) setCommands(data)
       })
       .catch(() => {})
-  }, [serverUrl, connectionMode])
+  }, [])
 
   // Fuzzy-filtered matches
   const matches = useMemo(() => {
@@ -131,8 +127,9 @@ export function CommandPanel({ profileId, onSend, disabled, commandInputRef, ser
 
     const scored: { cmd: GameCommandInfo; score: number }[] = []
     for (const cmd of commands) {
-      const s = scoreCommand(q, cmd.name, cmd.description)
-      if (s >= -1000) scored.push({ cmd, score: s })
+      // Names are "tool/action": match the action part too, so "mine" finds spacemolt/mine
+      const s = Math.min(...[cmd.name, cmd.name.split('/').pop() ?? ''].map(n => scoreCommand(q, n, cmd.description)).map(v => v === -1 ? Infinity : v))
+      if (s !== Infinity) scored.push({ cmd, score: s })
     }
 
     scored.sort((a, b) => a.score - b.score)
