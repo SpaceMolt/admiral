@@ -35,10 +35,12 @@ bun run build
 ## Development
 
 ```bash
+bun install
 bun run dev
 ```
 
-This starts both the API server and Vite frontend with hot reload via `concurrently`.
+Open http://127.0.0.1:3030 for hot reload. Vite and the API server (port 3031) both listen on loopback.
+For existing checkouts, run `bun install` after you pull to update Vite to 6.4.6 or later.
 
 ## Features
 

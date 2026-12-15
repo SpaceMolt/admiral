@@ -32,15 +32,15 @@ app.get('/api/health', (c) => c.json({ ok: true }))
 // process.env.NODE_ENV at compile time, making it unreliable at runtime.
 const distDir = join(import.meta.dir, 'dist')
 const hasDistDir = existsSync(distDir) || existsSync('./dist/index.html')
-const isDev = !hasDistDir && process.env.NODE_ENV !== 'production'
+// A previous build can leave dist/ in place when bun run dev starts.
+const isDev = process.argv.includes('--dev') || (!hasDistDir && process.env.NODE_ENV !== 'production')
 
 if (isDev) {
   // Proxy non-API requests to Vite dev server
   app.all('*', async (c) => {
     try {
-      const url = new URL(c.req.url)
-      url.port = '3030'
-      const resp = await fetch(url.toString(), {
+      const { pathname, search } = new URL(c.req.url)
+      const resp = await fetch(`http://127.0.0.1:3030${pathname}${search}`, {
         method: c.req.method,
         headers: c.req.raw.headers,
         body: c.req.method !== 'GET' && c.req.method !== 'HEAD' ? c.req.raw.body : undefined,
@@ -61,11 +61,12 @@ if (isDev) {
 }
 
 const port = parseInt(process.env.PORT || '3031')
-console.log(`Admiral listening on http://0.0.0.0:${port}`)
+const hostname = isDev ? '127.0.0.1' : '0.0.0.0'
+console.log(`Admiral listening on http://${hostname}:${port}`)
 
 export default {
   port,
-  hostname: '0.0.0.0',
+  hostname,
   fetch: app.fetch,
   idleTimeout: 120, // seconds; must exceed SSE heartbeat interval for log streaming
 }
