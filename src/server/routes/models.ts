@@ -1,7 +1,6 @@
 import { Hono } from 'hono'
-import { getModels, getProviders } from '@mariozechner/pi-ai'
-import type { KnownProvider } from '@mariozechner/pi-ai'
 import { getProvider } from '../lib/db'
+import { models as registry } from '../lib/model'
 
 const LOCALHOST = '127.0.0.1'
 
@@ -63,15 +62,8 @@ async function fetchModelsForProvider(providerId: string): Promise<string[]> {
     }
   }
 
-  // Anthropic doesn't have a models list endpoint - use pi-ai registry
-  // Also fallback for any provider without live API results
-  const knownProviders = getProviders()
-  if (knownProviders.includes(providerId as KnownProvider)) {
-    const piModels = getModels(providerId as KnownProvider)
-    return piModels.map(m => m.id).sort()
-  }
-
-  return []
+  // No live list: use pi-ai's built-in one.
+  return registry.getModels(providerId).map(m => m.id).sort()
 }
 
 const OPENROUTER_PINNED = [

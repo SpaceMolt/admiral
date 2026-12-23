@@ -10,6 +10,7 @@ interface CaptainsLogEntry {
 
 // Per-profile cache survives component remounts — instant data on switch
 const captainsLogCache = new Map<string, CaptainsLogEntry[]>()
+const MAX_LOG_ENTRIES = 10
 
 interface Props {
   profileId: string
@@ -41,41 +42,33 @@ export function SidePane({ profileId, todo: initialTodo, connected, playerData, 
   const fetchCaptainsLog = useCallback(async () => {
     if (!connected) return
     setLogLoading(true)
-    try {
+    const fetchEntry = async (index: number): Promise<{ entry?: CaptainsLogEntry; has_next?: boolean } | undefined> => {
       const resp = await fetch(`/api/profiles/${profileId}/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command: 'spacemolt_social/captains_log_list' }),
+        body: JSON.stringify({ command: 'spacemolt_social/captains_log_list', args: { index } }),
       })
-      const data = await resp.json()
-      const result = data.structuredContent ?? data.result ?? {}
-
-      if (!result.total_count || result.total_count === 0) {
-        captainsLogCache.set(profileId, [])
-        setLogEntries([])
-        return
-      }
-
+      return (await resp.json()).structuredContent
+    }
+    try {
+      // The server returns one entry per request, newest first. Show the newest few, and
+      // reuse the cached list when the newest entry is still the same.
+      const cached = captainsLogCache.get(profileId)
       const entries: CaptainsLogEntry[] = []
-      if (result.entry) entries.push(result.entry)
-
-      // Fetch remaining entries in parallel
-      const promises = []
-      for (let i = 1; i < result.total_count; i++) {
-        promises.push(
-          fetch(`/api/profiles/${profileId}/command`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ command: 'spacemolt_social/captains_log_list', args: { index: i } }),
-          }).then(r => r.json()).catch(() => null)
-        )
+      for (let index = 0; index < MAX_LOG_ENTRIES; index++) {
+        const data = await fetchEntry(index)
+        if (!data) {
+          // A failed first request says nothing new. Later ones still leave entries to show.
+          if (index === 0) return
+          break
+        }
+        if (data.entry) entries.push(data.entry)
+        if (index === 0 && cached?.[0] && cached[0].created_at === data.entry?.created_at) {
+          setLogEntries(cached)
+          return
+        }
+        if (!data.has_next) break
       }
-      const results = await Promise.all(promises)
-      for (const r of results) {
-        const entry = (r?.structuredContent ?? r?.result)?.entry
-        if (entry) entries.push(entry)
-      }
-
       captainsLogCache.set(profileId, entries)
       setLogEntries(entries)
     } catch {

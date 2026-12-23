@@ -16,6 +16,7 @@ export interface Profile {
   model: string | null
   directive: string
   todo: string
+  summary: string
   context_budget: number | null
   server_url: string
   autoconnect: boolean
@@ -40,13 +41,5 @@ export type LogType =
   | 'llm_thought'
   | 'tool_call'
   | 'tool_result'
-  | 'server_message'
   | 'notification'
   | 'system'
-
-export interface AgentStatus {
-  profileId: string
-  connected: boolean
-  mode: 'llm' | 'manual'
-  playerData?: Record<string, unknown>
-}

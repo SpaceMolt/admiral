@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { cors } from 'hono/cors'
+import { csrf } from 'hono/csrf'
 import { serveStatic } from 'hono/bun'
 import { existsSync } from 'fs'
 import { join } from 'path'
@@ -12,7 +12,11 @@ import preferences from './routes/preferences'
 import account from './routes/account'
 
 const app = new Hono()
-app.use('*', cors())
+// No CORS headers, so other websites can't read saved keys from here. csrf() stops them from sending commands.
+// It compares hosts only, so Admiral still works behind an https proxy.
+const guard = csrf({ origin: (origin, c) => URL.parse(origin)?.host === c.req.header('host') })
+// Browsers always send Origin with a cross-site command. Scripts send none, and may pass.
+app.use('/api/*', (c, next) => (c.req.header('origin') ? guard(c, next) : next()))
 
 // API routes
 app.route('/api/profiles', profiles)
@@ -61,7 +65,9 @@ if (isDev) {
 }
 
 const port = parseInt(process.env.PORT || '3031')
-const hostname = isDev ? '127.0.0.1' : '0.0.0.0'
+// Loopback by default: Admiral has no login and holds passwords and API keys.
+// A server on all interfaces also makes Windows show a firewall prompt.
+const hostname = process.env.HOST || '127.0.0.1'
 console.log(`Admiral listening on http://${hostname}:${port}`)
 
 export default {

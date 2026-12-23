@@ -279,7 +279,6 @@
 .log-badge-llm_thought { background: hsl(var(--smui-purple) / 0.04); color: hsl(var(--smui-purple)); border-color: hsl(var(--smui-purple) / 0.3); }
 .log-badge-tool_call { background: hsl(var(--smui-orange) / 0.04); color: hsl(var(--smui-orange)); border-color: hsl(var(--smui-orange) / 0.3); }
 .log-badge-tool_result { background: hsl(var(--smui-green) / 0.04); color: hsl(var(--smui-green)); border-color: hsl(var(--smui-green) / 0.3); }
-.log-badge-server_message { background: hsl(var(--smui-frost-3) / 0.04); color: hsl(var(--smui-frost-3)); border-color: hsl(var(--smui-frost-3) / 0.3); }
 .log-badge-notification { background: hsl(var(--smui-yellow) / 0.04); color: hsl(var(--smui-yellow)); border-color: hsl(var(--smui-yellow) / 0.3); }
 .log-badge-error { background: hsl(var(--destructive) / 0.04); color: hsl(var(--destructive)); border-color: hsl(var(--destructive) / 0.3); }
 .log-badge-system { background: hsl(var(--muted-foreground) / 0.04); color: hsl(var(--muted-foreground)); border-color: hsl(var(--muted-foreground) / 0.3); }

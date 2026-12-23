@@ -62,22 +62,11 @@ export async function validateApiKey(provider: string, apiKey: string): Promise<
   try {
     switch (provider) {
       case 'anthropic': {
-        const resp = await fetch('https://api.anthropic.com/v1/messages', {
-          method: 'POST',
-          headers: {
-            'x-api-key': apiKey,
-            'anthropic-version': '2023-06-01',
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'claude-haiku-4-5-20251001',
-            max_tokens: 1,
-            messages: [{ role: 'user', content: 'hi' }],
-          }),
+        const resp = await fetch('https://api.anthropic.com/v1/models', {
+          headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
           signal: AbortSignal.timeout(10000),
         })
-        // 200 or 400 (bad request) both mean the key is valid
-        return resp.status !== 401 && resp.status !== 403
+        return resp.ok
       }
       case 'openai': {
         const resp = await fetch('https://api.openai.com/v1/models', {

@@ -10,12 +10,8 @@ test('Vite listens on loopback', () => {
   expect(vite.server?.host).toBe('127.0.0.1')
 })
 
-test('the development API listens on loopback even after a build', async () => {
-  process.argv.push('--dev')
-  try {
-    const { default: server } = await import('../src/server/index')
-    expect(server.hostname).toBe('127.0.0.1')
-  } finally {
-    process.argv.pop()
-  }
+test('Admiral listens on loopback unless HOST is set', async () => {
+  delete process.env.HOST
+  const { default: server } = await import('../src/server/index')
+  expect(server.hostname).toBe('127.0.0.1')
 })

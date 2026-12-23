@@ -1,17 +1,20 @@
-import type { Context } from '@mariozechner/pi-ai'
-import type { Account, AuthCredentials } from '@spacemolt/lib'
-import type { LogFn, GameSession } from './tools'
+import { CLOSE_CODE, type Account, type AuthCredentials } from '@spacemolt/lib'
+import { allTools, type LogFn, type GameSession } from './tools'
 import type { Profile } from '../../shared/types'
 import { resolveModel } from './model'
-import { createAccount, formatCommandList, getCredentials, getRegistrationCode, runCommand, type CommandResult } from './game'
-import { allTools, summarizeEvent } from './tools'
-import { runAgentTurn, type CompactionState } from './loop'
+import { createAccount, fetchNewPlayerGuide, formatCommandList, getCredentials, getHelp, getRegistrationCode, runCommand, searchCatalog, type CommandResult } from './game'
+import { formatBriefing, formatEvents, pageSize, summarizeEvent, type Json } from './format'
+import type { Conversation } from './context'
+import { runAgentTurn, sleep } from './loop'
 import { addLogEntry, getProfile, updateProfile, getPreference } from './db'
 import { EventEmitter } from 'events'
 // Embedded at build time, so release binaries carry the guide.
 import promptMd from '../../../prompt.md' with { type: 'text' }
 
 const TURN_INTERVAL = 2000
+const FAILURE_BACKOFF_BASE = 30_000
+const FAILURE_BACKOFF_MAX = 10 * 60_000
+const NO_REGISTRATION_CODE = 'No registration code. Add a registration code or a SpaceMolt account API key in Admiral settings.'
 const DEFAULT_DIRECTIVE = 'Play SpaceMolt. Pick a playstyle, read its guide with get_guide, and grow stronger.'
 
 export class Agent {
@@ -24,7 +27,10 @@ export class Agent {
   private pendingEvents: string[] = []
   private running = false
   private _paused = false
-  private abortController: AbortController | null = null
+  /** The connection ended and the lib will not reconnect. */
+  private lost = false
+  private _replaced = false
+  private abortController = new AbortController()
   private restartRequested = false
   private pendingNudges: string[] = []
   private _activity: string = 'idle'
@@ -41,6 +47,11 @@ export class Agent {
     return this.running
   }
 
+  /** Another client logged in as this player. Reconnecting would only throw that client out again. */
+  get wasReplaced(): boolean {
+    return this._replaced
+  }
+
   get isPaused(): boolean {
     return this._paused
   }
@@ -51,7 +62,7 @@ export class Agent {
     this.setActivity('Paused')
     this.log('system', 'LLM loop paused')
     // Wake the loop from any sleep so it picks up the paused flag immediately
-    this.abortController?.abort()
+    this.abortController.abort()
   }
 
   resumeLLM(): void {
@@ -60,7 +71,7 @@ export class Agent {
     this.setActivity('idle')
     this.log('system', 'LLM loop resumed')
     // Wake the loop from the pause-wait sleep
-    this.abortController?.abort()
+    this.abortController.abort()
   }
 
   get activity(): string {
@@ -97,6 +108,10 @@ export class Agent {
       await this.openAccount(credentials)
       this.log('connection', `Logged in as ${this.account?.player?.username ?? profile.username}`)
       this.saveIdentity()
+    } catch (err) {
+      this.log('error', `Could not connect: ${err instanceof Error ? err.message : String(err)}`)
+      this.account?.close()
+      throw err
     } finally {
       this.setActivity('idle')
     }
@@ -120,13 +135,18 @@ export class Agent {
     this.account = account
     account.onAny(frame => {
       const summary = summarizeEvent(frame)
+      if (!summary) return
       // ponytail: keep the newest 50, so an idle manual profile doesn't grow forever.
       this.pendingEvents = [...this.pendingEvents, summary].slice(-50)
       this.log('notification', summary, JSON.stringify(frame, null, 2))
     })
     account.onReconnecting(attempt => this.log('connection', `Connection lost, reconnecting (attempt ${attempt})...`))
     account.onReconnected(() => this.log('connection', 'Reconnected'))
-    account.onDisconnected(err => this.log('error', `Disconnected: ${err.message}`))
+    account.onDisconnected(err => {
+      this.lost = true
+      this._replaced = err.code === CLOSE_CODE.SESSION_REPLACED
+      this.log('error', this._replaced ? 'Disconnected: another client logged in as this player. Reconnect to take over.' : `Disconnected: ${err.message}`)
+    })
     this.log('connection', `Connecting to ${profile.server_url} (WebSocket v2)...`)
     await account.connect()
     if (credentials) await account.authenticate(credentials)
@@ -145,155 +165,160 @@ export class Agent {
     const profile = getProfile(this.profileId)
     if (!profile) throw new Error('Profile not found')
     const registration_code = await getRegistrationCode(profile.server_url)
-    if (!registration_code) {
-      return 'No registration code is set. Stop and tell the human to add a registration code or a SpaceMolt account API key in Admiral settings.'
-    }
+    if (!registration_code) throw new Error(NO_REGISTRATION_CODE)
+    // A disconnect during the request above must not leave a live socket behind.
+    if (!this.awaitingRegistration) throw new Error('Disconnected.')
     const account = await this.openAccount()
-    const { password, player_id } = await account.register({ username, empire, registration_code })
+    const { password, player_id } = await account.register({ username, empire, registration_code }).catch(err => {
+      // The server drops an unauthenticated socket after 30s, and that would end the agent loop.
+      account.close()
+      throw err
+    })
     updateProfile(this.profileId, { username, password, empire, player_id })
     this.awaitingRegistration = false
     this.log('system', `Registered ${username} (${empire}); credentials saved`)
     return `Registered as ${username} in the ${empire} empire. Admiral saved your credentials. Start playing.`
   }
 
-  private run = async (command: string, args?: Record<string, unknown>): Promise<CommandResult & { notifications?: string[] }> => {
+  private get serverUrl(): string {
+    return getProfile(this.profileId)?.server_url ?? ''
+  }
+
+  private run = async (name: string, args?: Record<string, unknown>): Promise<CommandResult> => {
     if (!this.account?.authenticated) {
-      return { error: { code: 'not_authenticated', message: this.awaitingRegistration ? 'Register first: register(username, empire).' : 'Not connected.' } }
+      const message = this.awaitingRegistration ? 'Register first: register(username, empire).' : 'Not connected.'
+      return { error: { code: 'not_authenticated', message }, text: `Error: ${message}` }
     }
-    const result = await runCommand({ account: this.account, name: command, args })
-    return { ...result, notifications: this.pendingEvents.splice(0) }
+    return runCommand({ account: this.account, serverUrl: this.serverUrl, name, args })
   }
 
   private get game(): GameSession {
-    return { run: this.run, register: this.register }
+    return {
+      run: this.run,
+      register: this.register,
+      help: name => getHelp({ account: this.account?.authenticated ? this.account : null, serverUrl: this.serverUrl, name }),
+      catalog: query => searchCatalog({ serverUrl: this.serverUrl, ...query }),
+      takeEvents: () => this.pendingEvents.splice(0),
+    }
+  }
+
+  private describeState = (): string =>
+    this.account?.authenticated ? formatBriefing(this.account.state as Json, this.account.currentTick) : ''
+
+  /** Waits while the lib reconnects, so the agent spends no tokens on "Not connected". */
+  private waitForGame = async (): Promise<boolean> => {
+    while (this.running && !this.lost && !this.abortController.signal.aborted) {
+      if (this.isConnected) return true
+      this.setActivity('Waiting for the game connection...')
+      await sleep(1000, this.abortController.signal)
+    }
+    return false
   }
 
   async startLLMLoop(): Promise<void> {
-    const profile = getProfile(this.profileId)
-    if (!profile) throw new Error('Profile not found')
-    if (!profile.provider || !profile.model) throw new Error('No LLM provider/model configured')
+    if (this.running) return
     if (!this.isConnected) throw new Error('Not connected')
-
     this.running = true
-    this.abortController = new AbortController()
+    try {
+      await this.playUntilStopped()
+    } catch (err) {
+      this.log('error', `Agent loop failed: ${err instanceof Error ? err.message : String(err)}`)
+      throw err
+    } finally {
+      this.running = false
+      this.setActivity('idle')
+      this.log('system', 'Agent loop stopped')
+    }
+  }
 
+  private async playUntilStopped(): Promise<void> {
+    const profile = getProfile(this.profileId)
+    if (!profile?.provider || !profile.model) throw new Error('No LLM provider/model configured')
     this.log('system', `Starting LLM loop with ${profile.provider}/${profile.model}`)
+    const { model, apiKey } = await resolveModel(profile.provider, profile.model)
+    // Without a code the agent can do nothing but spend tokens.
+    if (this.awaitingRegistration && !(await getRegistrationCode(profile.server_url))) throw new Error(NO_REGISTRATION_CODE)
+    const newPlayerGuide = this.awaitingRegistration ? await fetchNewPlayerGuide(profile.server_url) : ''
 
-    const { model, apiKey } = resolveModel(`${profile.provider}/${profile.model}`)
-
-    const commandList = formatCommandList()
-
-    // Build initial context
-    const systemPrompt = buildSystemPrompt(profile, commandList, this.account?.welcome?.tick_rate)
-    const context: Context = {
-      systemPrompt,
-      messages: [{
-        role: 'user' as const,
-        content: `Begin your mission: ${profile.directive || DEFAULT_DIRECTIVE}`,
-        timestamp: Date.now(),
-      }],
-      tools: allTools,
+    const brief = (summary: string) => {
+      // Read it fresh: the operator can edit the list too.
+      const { todo = '' } = getProfile(this.profileId) ?? {}
+      return [
+        summary && `## What Happened So Far\n${summary}`,
+        todo && `## Your TODO List\n${todo}`,
+        this.describeState(),
+        'Continue your mission.',
+      ].filter(Boolean).join('\n\n')
     }
 
-    const compaction: CompactionState = { summary: '' }
-    const todo = { value: profile.todo || '' }
+    const conversation: Conversation = {
+      context: { messages: [{ role: 'user', content: brief(profile.summary), timestamp: Date.now() }], tools: allTools },
+      summary: profile.summary,
+      counted: { tokens: 0, messages: 0 },
+      brief,
+    }
+    const tools = { game: this.game, profileId: this.profileId, log: this.log, results: new Map<string, string>(), pageSize: pageSize(model.contextWindow) }
+    const { context } = conversation
+    let failures = 0
 
-    while (this.running) {
-      // Reset abort controller if it was used (e.g. by a nudge wakeup)
-      if (this.abortController.signal.aborted) {
-        this.abortController = new AbortController()
-      }
+    while (this.running && !this.lost) {
+      // A pause, nudge or directive change aborts the running step. Start the next one with a fresh signal.
+      if (this.abortController.signal.aborted) this.abortController = new AbortController()
+      const { signal } = this.abortController
 
-      // If paused, wait and skip LLM call. Keeps the connection alive.
       if (this._paused) {
         this.setActivity('Paused')
-        await abortableSleep(500, this.abortController.signal)
+        await sleep(60_000, signal)
         continue
       }
 
-      // Handle restart request (directive changed)
-      if (this.restartRequested) {
-        this.restartRequested = false
-        this.abortController = new AbortController()
+      const current = getProfile(this.profileId)
+      if (!current) return
+      context.systemPrompt = buildSystemPrompt(current, this.awaitingRegistration ? newPlayerGuide : '', this.account?.welcome?.tick_rate)
 
-        const freshProfile = getProfile(this.profileId)
-        if (freshProfile) {
-          context.systemPrompt = buildSystemPrompt(freshProfile, commandList, this.account?.welcome?.tick_rate)
-          const directive = freshProfile.directive || DEFAULT_DIRECTIVE
-          context.messages.push({
-            role: 'user' as const,
-            content: `## Directive Updated\nYour mission has changed. New directive: ${directive}\n\nAdjust your strategy and actions to follow this new directive immediately.`,
-            timestamp: Date.now(),
-          })
-          this.log('system', `Directive updated, restarting turn: ${directive}`)
-        }
+      const news = this.takeNews(current)
+      // After an interrupt or a failed call the last message still waits for a reply, so add nothing.
+      if (news || context.messages.at(-1)?.role === 'assistant') {
+        context.messages.push({ role: 'user', content: [news, this.describeState(), 'Continue your mission.'].filter(Boolean).join('\n\n'), timestamp: Date.now() })
       }
 
-      try {
-        const maxTurnsStr = getPreference('max_turns')
-        const maxToolRounds = maxTurnsStr ? parseInt(maxTurnsStr, 10) || undefined : undefined
-        const llmTimeoutStr = getPreference('llm_timeout')
-        const llmTimeoutMs = llmTimeoutStr ? parseInt(llmTimeoutStr, 10) * 1000 || undefined : undefined
-        const freshForBudget = getProfile(this.profileId)
-        const contextBudgetRatio = freshForBudget?.context_budget ?? undefined
-
-        this.setActivity('Waiting for LLM response...')
-        await runAgentTurn(
-          model, context, this.game, this.profileId,
-          this.log, todo,
-          {
-            signal: this.abortController.signal, apiKey, maxToolRounds, llmTimeoutMs,
-            contextBudgetRatio,
-            onActivity: (a) => this.setActivity(a),
-          },
-          compaction,
-        )
-      } catch (err) {
-        if (!this.running) break
-        if (this.restartRequested) continue
-        this.log('error', `Turn error: ${err instanceof Error ? err.message : String(err)}`)
-      }
-
-      if (!this.running) break
-      if (this.restartRequested) continue
-      this.setActivity('Sleeping between turns...')
-      await abortableSleep(TURN_INTERVAL, this.abortController.signal)
-      if (!this.running) break
-      if (this.restartRequested) continue
-
-      // Pushes that arrived while the agent slept between turns.
-      const pendingEvents = this.pendingEvents.splice(0).map(e => `  > ${e}`).join('\n')
-
-      const nudgeParts: string[] = []
-      if (pendingEvents) nudgeParts.push('## Events Since Last Action\n' + pendingEvents + '\n')
-
-      // Drain any human nudges
-      if (this.pendingNudges.length > 0) {
-        const nudges = this.pendingNudges.splice(0)
-        for (const n of nudges) {
-          nudgeParts.push(`## Human Nudge\nYour human operator has sent you guidance: ${n}\nTake this into account for your next actions.\n`)
-          this.log('system', `Nudge delivered: ${n.slice(0, 100)}`)
-        }
-      }
-
-      nudgeParts.push('Continue your mission.')
-
-      context.messages.push({
-        role: 'user' as const,
-        content: nudgeParts.join('\n'),
-        timestamp: Date.now(),
+      const savedSummary = conversation.summary
+      const outcome = await runAgentTurn({
+        model, apiKey, conversation, tools, signal,
+        maxToolRounds: readNumber('max_turns'),
+        llmTimeoutMs: (readNumber('llm_timeout') ?? 300) * 1000,
+        budgetRatio: current.context_budget ?? undefined,
+        onActivity: activity => this.setActivity(activity),
+        waitForGame: this.waitForGame,
       })
+      // Saved, so a restart continues from it.
+      if (conversation.summary !== savedSummary) updateProfile(this.profileId, { summary: conversation.summary })
 
-      // Refresh the system prompt: the character line changes after register
-      const freshProfile = getProfile(this.profileId)
-      if (freshProfile) {
-        context.systemPrompt = buildSystemPrompt(freshProfile, commandList, this.account?.welcome?.tick_rate)
+      if (outcome === 'failed') {
+        const delay = Math.min(FAILURE_BACKOFF_BASE * 2 ** failures++, FAILURE_BACKOFF_MAX)
+        this.log('system', `The LLM gave no usable reply. Trying again in ${delay / 1000}s.`)
+        this.setActivity('Waiting to retry the LLM...')
+        await sleep(delay, signal)
+      } else if (outcome === 'done') {
+        failures = 0
+        this.setActivity('Sleeping between turns...')
+        await sleep(TURN_INTERVAL, signal)
       }
     }
+  }
 
-    this.running = false
-    this.setActivity('idle')
-    this.log('system', 'Agent loop stopped')
+  /** What the agent must hear before its next step: a new directive, nudges, and events since its last tool call. */
+  private takeNews({ directive }: Profile): string {
+    const nudges = this.pendingNudges.splice(0)
+    for (const nudge of nudges) this.log('system', `Nudge delivered: ${nudge.slice(0, 100)}`)
+    const isNewDirective = this.restartRequested
+    this.restartRequested = false
+    if (isNewDirective) this.log('system', `Directive updated: ${directive || DEFAULT_DIRECTIVE}`)
+    return [
+      isNewDirective && `## Directive Updated\nYour mission has changed: ${directive || DEFAULT_DIRECTIVE}\nChange your plans and your TODO list to match it now.`,
+      ...nudges.map(nudge => `## Human Nudge\nYour human operator says: ${nudge}\nTake this into account for your next actions.`),
+      formatEvents(this.pendingEvents.splice(0)),
+    ].filter(Boolean).join('\n\n')
   }
 
   async executeCommand(command: string, args?: Record<string, unknown>): Promise<CommandResult> {
@@ -301,18 +326,12 @@ export class Agent {
     // Manual players register from the command panel through the same path as the agent's register tool.
     const result: CommandResult = command === 'register'
       ? await this.register(String(args?.username ?? ''), String(args?.empire ?? '')).then(
-        result => ({ result }),
-        err => ({ error: { code: 'register_failed', message: err instanceof Error ? err.message : String(err) } }),
+        text => ({ result: text, text }),
+        err => ({ error: { code: 'register_failed', message: err.message }, text: `Error: ${err.message}` }),
       )
       : await this.run(command, args)
-    if (result.error) {
-      this.log('tool_result', `Error: ${result.error.message}`, JSON.stringify(result, null, 2))
-    } else {
-      const summary = typeof result.result === 'string'
-        ? result.result.slice(0, 200)
-        : JSON.stringify(result.result).slice(0, 200)
-      this.log('tool_result', summary, JSON.stringify(result, null, 2))
-    }
+    const { text, ...data } = result
+    this.log('tool_result', text.slice(0, 200), JSON.stringify(data, null, 2))
     return result
   }
 
@@ -320,20 +339,20 @@ export class Agent {
   restartTurn(): void {
     if (!this.running) return
     this.restartRequested = true
-    this.abortController?.abort()
+    this.abortController.abort()
   }
 
   /** Inject a nudge message into the agent's context for the next turn. */
   injectNudge(message: string): void {
     this.pendingNudges.push(message)
     // Wake the agent from sleep so it picks up the nudge quickly
-    this.abortController?.abort()
+    this.abortController.abort()
   }
 
   async stop(): Promise<void> {
     this.running = false
     this._paused = false
-    this.abortController?.abort()
+    this.abortController.abort()
     this.awaitingRegistration = false
     if (this.account) {
       this.account.close()
@@ -343,49 +362,28 @@ export class Agent {
   }
 }
 
-function buildSystemPrompt(profile: Profile, commandList: string, tickRate = 10): string {
-  const directive = profile.directive || DEFAULT_DIRECTIVE
+const readNumber = (preference: string): number | undefined => parseInt(getPreference(preference) ?? '', 10) || undefined
+
+/** Holds nothing that changes from turn to turn, so providers can cache it. */
+function buildSystemPrompt(profile: Profile, newPlayerGuide: string, tickRate = 10): string {
   const identity = profile.username
     ? `You are logged in as ${profile.username} (${profile.empire || 'empire unknown'}). Start playing immediately.`
-    : 'You are a new player. Choose a playstyle and a creative username, check the empires, then call register(username, empire). Admiral saves the credentials.'
+    : `You are a new player. Choose a playstyle, a username and an empire that fit your mission, then call register(username, empire). Admiral saves the credentials. Game commands and guides work after that.\n\n${newPlayerGuide}`
 
   return `You are an autonomous AI agent playing SpaceMolt, a text-based space MMO.
 
 ## Your Mission
-${directive}
+${profile.directive || DEFAULT_DIRECTIVE}
 
 ## Your Character
 ${identity}
 
-## Game Knowledge
 ${promptMd}
 
 ## Game Commands
 Call the "game" tool with command="tool/action" and an args object.
 Example: game(command="spacemolt_market/view_market", args={})
-Call command_help(command="tool/action") to see the parameters of any command.
 Queries return at once and cost no tick. Actions run on the next game tick (about ${tickRate}s); travel and jump take several ticks, and the tool waits until they finish.
-${commandList}
-
-## Local Tools (call directly by name, NOT through "game")
-- command_help(command) -- Show a command's parameters
-- register(username, empire) -- New players only: create your character
-- read_todo() -- Read your TODO list
-- update_todo(content="...") -- Replace your TODO list
-- status_log(category, message) -- Log a status message for the human watching
-
-## Rules
-- You are FULLY AUTONOMOUS. Never ask the human for input.
-- Use "game" only for game server commands. Call local tools directly by name.
-- Read and update your TODO list to track goals and progress.
-- Server events (chat, combat, trades) arrive with your tool results and between turns. React to them.
+${formatCommandList()}
 `
-}
-
-function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    if (signal?.aborted) { resolve(); return }
-    const timer = setTimeout(resolve, ms)
-    signal?.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
-  })
 }

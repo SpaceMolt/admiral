@@ -52,7 +52,10 @@ profiles.get('/:id', (c) => {
 profiles.put('/:id', async (c) => {
   const id = c.req.param('id')
   const body = await c.req.json()
-  const profile = updateProfile(id, body)
+  const { username, player_id } = getProfile(id) ?? {}
+  const isOtherPlayer = (body.username ?? username) !== username || (body.player_id ?? player_id) !== player_id
+  // The saved summary tells the story of the old character.
+  const profile = updateProfile(id, isOtherPlayer ? { ...body, summary: '' } : body)
   if (!profile) return c.json({ error: 'Not found' }, 404)
   if (body.directive !== undefined) agentManager.restartTurn(id)
   return c.json(profile)
@@ -108,7 +111,6 @@ profiles.post('/batch', async (c) => {
   const body = await c.req.json()
   const action = body.action as string // 'connect_llm' | 'disconnect'
   const profileIds = body.ids as string[] | undefined
-  const group = body.group as string | undefined
 
   if (!action || !['connect_llm', 'disconnect'].includes(action)) {
     return c.json({ error: 'action must be connect_llm or disconnect' }, 400)
@@ -118,9 +120,6 @@ profiles.post('/batch', async (c) => {
   if (profileIds && profileIds.length > 0) {
     const idSet = new Set(profileIds)
     targets = targets.filter(p => idSet.has(p.id))
-  }
-  if (group) {
-    targets = targets.filter(p => (p as unknown as Record<string, unknown>).group_name === group)
   }
 
   const results: Array<{ id: string; name: string; ok: boolean; error?: string }> = []

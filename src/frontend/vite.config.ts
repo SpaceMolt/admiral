@@ -14,7 +14,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 3030,
     proxy: {
-      '/api': 'http://127.0.0.1:3031',
+      // Keep the browser's Host header: the API compares it with Origin.
+      '/api': { target: 'http://127.0.0.1:3031', changeOrigin: false },
     },
   },
   build: {
