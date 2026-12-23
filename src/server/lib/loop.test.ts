@@ -18,7 +18,7 @@ const setup = ({ contextWindow = 100_000, text = 'ok' } = {}) => {
       help: async () => '', catalog: async () => '', register: async () => '', takeEvents: () => [],
     },
     profileId: 'p', log: (type, summary, detail) => logs.push({ type, summary, detail }),
-    todo: { value: '' }, results: new Map(), pageSize: 2000,
+    results: new Map(), pageSize: 2000,
   }
   const conversation: Conversation = {
     context: { systemPrompt: 's', messages: [{ role: 'user', content: 'start', timestamp: 0 }], tools: [] },
@@ -105,7 +105,38 @@ describe('runAgentTurn', () => {
   })
 })
 
+describe('replies that are not usable', () => {
+  it('does not run a call that was cut off or malformed', async () => {
+    const { faux, options, calls, conversation } = setup()
+    const malformed = { ...callGame('mine'), arguments: {}, argumentsError: 'invalid JSON' }
+    faux.setResponses([
+      fauxAssistantMessage([callGame('mine')], { stopReason: 'length' }),
+      fauxAssistantMessage([malformed], { stopReason: 'toolUse' }),
+      fauxAssistantMessage([fauxText('done')]),
+    ])
+    expect(await runAgentTurn(options)).toBe('done')
+    expect(calls).toEqual([])
+    expectPaired(conversation.context.messages)
+  })
+
+  it('ends the turn when the model has nothing to say', async () => {
+    const { faux, options, conversation } = setup()
+    faux.setResponses([fauxAssistantMessage([]), fauxAssistantMessage([]), fauxAssistantMessage([])])
+    expect(await runAgentTurn(options)).toBe('done')
+    expect(messageText(conversation.context.messages.at(-1)!)).toBe('(no reply)')
+  })
+})
+
 describe('compactContext', () => {
+  it('keeps the messages when a summary fails and there is still room', async () => {
+    const { faux, options, conversation } = setup({ contextWindow: 40_000 })
+    conversation.context.messages.push(...Array.from({ length: 300 }, (_, i) => round(i, 200)).flat())
+    const before = conversation.context.messages
+    faux.setResponses([fail('429 rate limit')])
+    expect(await compactContext(conversation, options)).toContain('Could not summarize')
+    expect(conversation.context.messages).toBe(before)
+  })
+
   it('never starts the kept part with a tool result', () => {
     const messages: Message[] = [{ role: 'user', content: 'start', timestamp: 0 }, ...Array.from({ length: 8 }, (_, i) => round(i, 300)).flat()]
     for (let budget = 0; budget < 1200; budget += 50) expect(messages[findRecentStart(messages, budget)].role).toBe('assistant')

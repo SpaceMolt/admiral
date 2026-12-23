@@ -60,8 +60,12 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnOutcome> {
       call.name = call.name?.trim() || 'unknown'
       // Every call needs a result, also after an interrupt, or the provider rejects the history.
       onActivity?.(`Executing tool: ${call.name}`)
-      const { text, isError } = signal.aborted
-        ? { text: 'Not run: the operator interrupted this turn.', isError: true }
+      // A cut-off call can look complete, and an empty update_todo would erase the list.
+      const problem = signal.aborted ? 'the operator interrupted this turn.'
+        : response.stopReason === 'length' ? 'your reply hit the output limit, so this call can be incomplete. Send it again, shorter.'
+        : call.argumentsError
+      const { text, isError } = problem
+        ? { text: `Error: not run: ${problem}`, isError: true }
         : await executeTool(call.name, call.arguments ?? {}, tools)
       context.messages.push({
         role: 'toolResult', toolCallId: call.id, toolName: call.name,
@@ -128,6 +132,8 @@ async function completeWithRetry(options: TurnOptions): Promise<AssistantMessage
     }
     // A wrong key or an empty balance does not get better in 5 seconds.
     if (response.stopReason === 'error' && !isRetryableAssistantError(response)) return null
+    // The model has nothing to say. End the turn, or the same request repeats forever.
+    if (attempt === MAX_ATTEMPTS && response.stopReason === 'stop') return { ...response, content: [{ type: 'text', text: '(no reply)' }] }
     if (attempt < MAX_ATTEMPTS) await sleep(retryDelayMs * 2 ** (attempt - 1), signal)
   }
   return null

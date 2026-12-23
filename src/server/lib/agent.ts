@@ -166,6 +166,8 @@ export class Agent {
     if (!profile) throw new Error('Profile not found')
     const registration_code = await getRegistrationCode(profile.server_url)
     if (!registration_code) throw new Error(NO_REGISTRATION_CODE)
+    // A disconnect during the request above must not leave a live socket behind.
+    if (!this.awaitingRegistration) throw new Error('Disconnected.')
     const account = await this.openAccount()
     const { password, player_id } = await account.register({ username, empire, registration_code }).catch(err => {
       // The server drops an unauthenticated socket after 30s, and that would end the agent loop.
@@ -238,13 +240,16 @@ export class Agent {
     if (this.awaitingRegistration && !(await getRegistrationCode(profile.server_url))) throw new Error(NO_REGISTRATION_CODE)
     const newPlayerGuide = this.awaitingRegistration ? await fetchNewPlayerGuide(profile.server_url) : ''
 
-    const todo = { value: profile.todo }
-    const brief = (summary: string) => [
-      summary && `## What Happened So Far\n${summary}`,
-      todo.value && `## Your TODO List\n${todo.value}`,
-      this.describeState(),
-      'Continue your mission.',
-    ].filter(Boolean).join('\n\n')
+    const brief = (summary: string) => {
+      // Read it fresh: the operator can edit the list too.
+      const { todo = '' } = getProfile(this.profileId) ?? {}
+      return [
+        summary && `## What Happened So Far\n${summary}`,
+        todo && `## Your TODO List\n${todo}`,
+        this.describeState(),
+        'Continue your mission.',
+      ].filter(Boolean).join('\n\n')
+    }
 
     const conversation: Conversation = {
       context: { messages: [{ role: 'user', content: brief(profile.summary), timestamp: Date.now() }], tools: allTools },
@@ -252,7 +257,7 @@ export class Agent {
       counted: { tokens: 0, messages: 0 },
       brief,
     }
-    const tools = { game: this.game, profileId: this.profileId, log: this.log, todo, results: new Map<string, string>(), pageSize: pageSize(model.contextWindow) }
+    const tools = { game: this.game, profileId: this.profileId, log: this.log, results: new Map<string, string>(), pageSize: pageSize(model.contextWindow) }
     const { context } = conversation
     let failures = 0
 

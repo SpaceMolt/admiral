@@ -87,7 +87,6 @@ export interface ToolContext {
   game: GameSession
   profileId: string
   log: LogFn
-  todo: { value: string }
   /** Long results by id, for read_more. */
   results: Map<string, string>
   /** Characters of one result that the model sees at a time. */
@@ -160,11 +159,10 @@ async function executeLocalTool(name: string, args: Record<string, unknown>, ctx
     }
     case 'register':
       return ctx.game.register(text('username'), text('empire'))
-    case 'update_todo': {
-      ctx.todo.value = text('content')
-      updateProfile(ctx.profileId, { todo: ctx.todo.value })
+    case 'update_todo':
+      if (typeof args.content !== 'string') return "Error: missing 'content'. The TODO list did not change."
+      updateProfile(ctx.profileId, { todo: args.content })
       return 'TODO list updated.'
-    }
     case 'status_log':
       ctx.log('system', `[${args.category}] ${args.message}`)
       return 'Logged.'

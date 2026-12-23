@@ -10,7 +10,9 @@ const CLEARED_SHARE = 0.6
 /** Only used for messages that the provider has not counted yet. IDs and numbers tokenize worse than prose. */
 const CHARS_PER_TOKEN = 3
 const SUMMARY_MAX_TOKENS = 4096
-const SUMMARY_TIMEOUT_MS = 120_000
+const DEFAULT_SUMMARY_TIMEOUT_MS = 300_000
+/** Until the context is this full, a failed summary keeps the messages and the next round tries again. */
+const FULL_SHARE = 0.9
 const CLEARED = '[Old result removed to save space. Run the command again if you need it.]'
 
 export interface Conversation {
@@ -28,6 +30,7 @@ export interface CompactOptions {
   apiKey?: string
   signal?: AbortSignal
   budgetRatio?: number
+  llmTimeoutMs?: number
   /** The provider refused the request as too long: summarize now, whatever the count says. */
   force?: boolean
 }
@@ -100,6 +103,7 @@ export const compactContext = async (conversation: Conversation, options: Compac
   const summary = await summarize({ ...options, messages: messages.slice(1, recentStart), previous: conversation.summary })
   // An interrupted summary is not a failed one: keep the messages and try again next round.
   if (signal?.aborted) return null
+  if (!summary && !force && tokens < model.contextWindow * FULL_SHARE) return 'Could not summarize old messages. Trying again next round.'
   conversation.summary = summary ?? `${conversation.summary}\n\n(The summary of later events failed, so they are missing here.)`.trim()
   replaceMessages(conversation, [
     { role: 'user', content: conversation.brief(conversation.summary), timestamp: Date.now() },
@@ -110,7 +114,7 @@ export const compactContext = async (conversation: Conversation, options: Compac
 
 const LABELS = { system: 'SYSTEM', user: 'INPUT', assistant: 'AGENT', toolResult: 'RESULT' }
 
-const summarize = async ({ model, apiKey, signal, messages, previous }: CompactOptions & { messages: Message[]; previous: string }): Promise<string | null> => {
+const summarize = async ({ model, apiKey, signal, llmTimeoutMs = DEFAULT_SUMMARY_TIMEOUT_MS, messages, previous }: CompactOptions & { messages: Message[]; previous: string }): Promise<string | null> => {
   const transcript = messages.map(message => {
     const text = messageText(message)
     return `[${LABELS[message.role]}] ${message.role === 'toolResult' && text.length > 500 ? `${text.slice(0, 500)}...` : text}`
@@ -122,7 +126,7 @@ const summarize = async ({ model, apiKey, signal, messages, previous }: CompactO
     `Transcript:\n${transcript.slice(-model.contextWindow)}`,
   ].filter(Boolean).join('\n\n')
 
-  const timeout = AbortSignal.timeout(SUMMARY_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(llmTimeoutMs)
   const response = await models.complete(model, {
     systemPrompt: 'You write concise, factual session summaries. Output only the summary.',
     messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],

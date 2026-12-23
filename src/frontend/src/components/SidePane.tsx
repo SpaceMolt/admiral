@@ -57,7 +57,11 @@ export function SidePane({ profileId, todo: initialTodo, connected, playerData, 
       const entries: CaptainsLogEntry[] = []
       for (let index = 0; index < MAX_LOG_ENTRIES; index++) {
         const data = await fetchEntry(index)
-        if (!data) return
+        if (!data) {
+          // A failed first request says nothing new. Later ones still leave entries to show.
+          if (index === 0) return
+          break
+        }
         if (data.entry) entries.push(data.entry)
         if (index === 0 && cached?.[0] && cached[0].created_at === data.entry?.created_at) {
           setLogEntries(cached)

@@ -18,7 +18,7 @@ function captureLog(): { entries: { type: string; summary: string }[]; fn: LogFn
 }
 
 const makeCtx = (log: LogFn, game = mockGame()): ToolContext =>
-  ({ game, profileId: 'test-profile', log, todo: { value: '' }, results: new Map(), pageSize: 2000 })
+  ({ game, profileId: 'test-profile', log, results: new Map(), pageSize: 2000 })
 
 describe('tool call log formatting — no trailing ", )"', () => {
   it('game command with no args field', async () => {
@@ -167,6 +167,10 @@ describe('results the model sees', () => {
     const { entries, fn } = captureLog()
     await executeTool('game', { command: 'travel', args: '{"id":"main_belt"}' }, makeCtx(fn))
     expect(entries[0].summary).toBe('game(travel, id=main_belt)')
+  })
+
+  it('does not erase the TODO list when content is missing', async () => {
+    expect((await executeTool('update_todo', {}, makeCtx(captureLog().fn))).isError).toBe(true)
   })
 
   it('reports a failed registration as an error', async () => {

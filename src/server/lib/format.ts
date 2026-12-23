@@ -56,7 +56,7 @@ export const summarizeEvent = ({ type = 'event', payload }: { type?: string; pay
     return `[CHAT ${channel.toUpperCase()}] ${sender}: ${content}`
   }
   const text = [payload, data.message, data.content].find(item => typeof item === 'string' && item) ?? JSON.stringify(payload ?? {})
-  return `[${type.toUpperCase()}] ${truncate(String(text), 300)}`
+  return `[${type.toUpperCase()}] ${truncate(String(text), 1000)}`
 }
 
 const MAX_EVENTS = 20
@@ -79,7 +79,7 @@ const COSMETIC = new Set(['primary_color', 'secondary_color', 'status_message', 
 
 const compact = (value: Json): string =>
   Object.entries(value)
-    .filter(([key, item]) => !COSMETIC.has(key) && !isEmpty(item))
+    .filter(([key, item]) => !COSMETIC.has(key) && (item === 0 || !isEmpty(item)))
     .map(([key, item]) => `${key}=${typeof item === 'object' ? JSON.stringify(item) : item}`)
     .join(' ')
 

@@ -14,7 +14,9 @@ import account from './routes/account'
 const app = new Hono()
 // No CORS headers, so other websites can't read saved keys from here. csrf() stops them from sending commands.
 // It compares hosts only, so Admiral still works behind an https proxy.
-app.use('/api/*', csrf({ origin: (origin, c) => URL.parse(origin)?.host === c.req.header('host') }))
+const guard = csrf({ origin: (origin, c) => URL.parse(origin)?.host === c.req.header('host') })
+// Browsers always send Origin with a cross-site command. Scripts send none, and may pass.
+app.use('/api/*', (c, next) => (c.req.header('origin') ? guard(c, next) : next()))
 
 // API routes
 app.route('/api/profiles', profiles)

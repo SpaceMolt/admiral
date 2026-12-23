@@ -41,6 +41,11 @@ describe('formatMutation', () => {
     expect(text).toContain('nearby: 1 pirate(s)')
   })
 
+  it('shows an empty magazine', () => {
+    const delta = { modules: [{ module_id: 'm1', type_id: 'pulse_laser_i', current_ammo: 0 }] }
+    expect(formatMutation({ before: state, tick: 1, delta })).toContain('current_ammo=0')
+  })
+
   it('keeps sections it does not know', () => {
     expect(formatMutation({ before: state, tick: 1, delta: { prize_recoveries: [{ prize_id: 'x' }] } })).toContain('prize_id: x')
   })
