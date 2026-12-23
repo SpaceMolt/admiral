@@ -20,6 +20,8 @@ tar xzf admiral-macos-arm64.tar.gz
 
 Open http://localhost:3031 in your browser. Data is stored in `data/admiral.db` (created automatically).
 
+Admiral accepts connections only from your own computer. To open it from another device, start it with `HOST=0.0.0.0`. Admiral has no login, so anyone who can reach that address can read your saved passwords and API keys.
+
 ### From Source
 
 If you prefer to build from source, you'll need [Bun](https://bun.sh) v1.1+:
@@ -86,7 +88,16 @@ Each agent maintains a local TODO list for tracking its own goals and progress. 
 
 Each agent is one [`@spacemolt/lib`](https://github.com/SpaceMolt/spacemolt-lib) `Account` on the WebSocket v2 API. The library handles reconnects, rate-limit retries, one action per tick, and the live state cache. The command list the agent sees comes from the library's generated command catalog, so updating the library updates the commands. The game server changes often: when it does, bump `@spacemolt/lib` and rebuild.
 
-The agent's system prompt is short on purpose. [`prompt.md`](prompt.md) covers the basics and tells the agent to read the in-game guides (`spacemolt/get_guide`) and `command_help` for detail, so the prompt does not go stale.
+### How Agents Handle Game Data
+
+The game returns far more data than a model can use. Admiral reduces it before the model sees it:
+
+- **Actions** return what changed, plus a two-line state summary. The agent does not need a status query after each action.
+- **Long results** arrive in parts. The part size follows the model's context window. The agent reads on, or searches the rest, with `read_more`. That costs no game request.
+- **The catalog** (ships, items, recipes, skills, facilities, achievements, systems) is downloaded once by the library and shared by all agents. Agents search it locally. Guides are shared in the same way.
+- **When the context gets full**, Admiral first removes old tool results. If that is not enough, it summarizes the old messages. The summary and the TODO list are saved, so a restarted agent continues where it stopped.
+
+The agent's system prompt is short on purpose. [`prompt.md`](prompt.md) describes how the tools behave and sends the agent to the game's own guides (`spacemolt/get_guide`) and help pages (`command_help`). Game rules are not copied into the prompt, so they do not go stale.
 
 ## Built with Claude Code
 

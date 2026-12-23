@@ -55,7 +55,6 @@ function migrate(db: Database): void {
       provider TEXT,
       model TEXT,
       directive TEXT DEFAULT '',
-      connection_mode TEXT DEFAULT 'http',
       server_url TEXT DEFAULT 'https://game.spacemolt.com',
       autoconnect INTEGER DEFAULT 1,
       enabled INTEGER DEFAULT 1,
@@ -83,6 +82,14 @@ function migrate(db: Database): void {
   }
   if (!profileCols.some(c => c.name === 'context_budget')) {
     db.exec('ALTER TABLE profiles ADD COLUMN context_budget REAL DEFAULT NULL')
+  }
+
+  if (!profileCols.some(c => c.name === 'summary')) {
+    db.exec("ALTER TABLE profiles ADD COLUMN summary TEXT DEFAULT ''")
+  }
+  // Every connection is WebSocket v2 through @spacemolt/lib.
+  if (profileCols.some(c => c.name === 'connection_mode')) {
+    db.exec('ALTER TABLE profiles DROP COLUMN connection_mode')
   }
 
   // Preferences table
@@ -132,6 +139,8 @@ export function upsertProvider(id: string, apiKey: string, baseUrl: string, stat
 function rowToProfile(row: Record<string, unknown>): Profile {
   return {
     ...row,
+    todo: row.todo ?? '',
+    summary: row.summary ?? '',
     autoconnect: !!row.autoconnect,
     enabled: !!row.enabled,
   } as Profile
@@ -147,7 +156,7 @@ export function getProfile(id: string): Profile | undefined {
   return row ? rowToProfile(row) : undefined
 }
 
-export function createProfile(profile: Omit<Profile, 'created_at' | 'updated_at'>): Profile {
+export function createProfile(profile: Omit<Profile, 'created_at' | 'updated_at' | 'summary'>): Profile {
   getDb().query(
     `INSERT INTO profiles (id, name, username, password, empire, player_id, provider, model, directive, todo, server_url, autoconnect, enabled, context_budget)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -164,7 +173,7 @@ export function updateProfile(id: string, updates: Partial<Profile>): Profile | 
   const allowed = [
     'name', 'username', 'password', 'empire', 'player_id',
     'provider', 'model', 'directive', 'server_url',
-    'autoconnect', 'enabled', 'todo', 'context_budget',
+    'autoconnect', 'enabled', 'todo', 'summary', 'context_budget',
   ]
   const sets: string[] = []
   const vals: unknown[] = []

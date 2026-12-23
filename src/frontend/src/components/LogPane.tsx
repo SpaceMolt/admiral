@@ -9,7 +9,7 @@ import { MarkdownRenderer } from './MarkdownRenderer'
 const FILTER_GROUPS: { key: string; label: string; types: LogType[] }[] = [
   { key: 'llm', label: 'LLM', types: ['llm_call', 'llm_thought'] },
   { key: 'tools', label: 'Tools', types: ['tool_call', 'tool_result'] },
-  { key: 'server', label: 'Server', types: ['server_message', 'notification'] },
+  { key: 'server', label: 'Server', types: ['notification'] },
   { key: 'errors', label: 'Errors', types: ['error'] },
   { key: 'system', label: 'System', types: ['connection', 'system'] },
 ]
@@ -26,7 +26,6 @@ const BADGE_CLASS: Record<string, string> = {
   llm_thought: 'log-badge-llm_thought',
   tool_call: 'log-badge-tool_call',
   tool_result: 'log-badge-tool_result',
-  server_message: 'log-badge-server_message',
   notification: 'log-badge-notification',
   system: 'log-badge-system',
 }
@@ -38,7 +37,6 @@ const TYPE_LABELS: Record<string, string> = {
   llm_thought: 'LLM',
   tool_call: 'TOOL',
   tool_result: 'RESULT',
-  server_message: 'SERVER',
   notification: 'NOTIFY',
   system: 'SYSTEM',
 }

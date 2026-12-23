@@ -1,105 +1,71 @@
-import { getModel, getModels, getProviders } from '@mariozechner/pi-ai'
-import type { Model, KnownProvider } from '@mariozechner/pi-ai'
+import { createProvider, type Model } from '@earendil-works/pi-ai'
+import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
+import { builtinModels } from '@earendil-works/pi-ai/providers/all'
 import { getProvider } from './db'
 
-const LOCALHOST = '127.0.0.1'
+/** Every built-in provider, plus the local and custom ones that resolveModel adds. */
+export const models = builtinModels()
 
-interface ParsedModel {
-  provider: string
-  modelId: string
-}
-
-function parseModelString(modelStr: string): ParsedModel {
-  const slashIdx = modelStr.indexOf('/')
-  if (slashIdx === -1) {
-    throw new Error(`Invalid model string "${modelStr}". Expected: provider/model-id`)
-  }
-  return {
-    provider: modelStr.slice(0, slashIdx),
-    modelId: modelStr.slice(slashIdx + 1),
-  }
-}
-
-const CUSTOM_BASE_URLS: Record<string, string> = {
-  ollama: `http://${LOCALHOST}:11434/v1`,
-  lmstudio: `http://${LOCALHOST}:1234/v1`,
-  vllm: `http://${LOCALHOST}:8000/v1`,
-  minimax: 'https://api.minimax.io/v1',
-  nvidia: 'https://integrate.api.nvidia.com/v1',
+const LOCAL_BASE_URLS: Record<string, string> = {
+  ollama: 'http://127.0.0.1:11434/v1',
+  lmstudio: 'http://127.0.0.1:1234/v1',
 }
 
 /**
- * Resolve a model string like "anthropic/claude-sonnet-4-20250514" to a pi-ai Model.
- * Reads API keys from the providers DB table instead of environment variables.
+ * Finds the pi-ai model for a profile. API keys come from the providers table,
+ * not from environment variables.
  */
-export function resolveModel(modelStr: string): { model: Model<any>; apiKey?: string } {
-  const { provider, modelId: rawModelId } = parseModelString(modelStr)
+export async function resolveModel(provider: string, modelId: string): Promise<{ model: Model<any>; apiKey?: string }> {
+  const { api_key, base_url } = getProvider(provider) ?? {}
 
-  const modelId = provider === 'openrouter' && !rawModelId.includes('/')
-    ? `openrouter/${rawModelId}`
-    : rawModelId
-
-  // Try built-in registry first
-  const knownProviders = getProviders()
-  if (knownProviders.includes(provider as KnownProvider)) {
-    const apiKey = getApiKeyFromDb(provider)
-
-    try {
-      const model = getModel(provider as KnownProvider, modelId as never)
-      if (model) return { model, apiKey }
-    } catch {
-      // Fall through
-    }
-
-    const providerModels = getModels(provider as KnownProvider)
-    if (providerModels.length > 0) {
-      const base = providerModels[0]
-      const model: Model<any> = { ...base, id: modelId, name: modelId }
-      return { model, apiKey }
-    }
+  const known = models.getModels(provider)
+  if (known.length > 0) {
+    const id = provider === 'openrouter' && !modelId.includes('/') ? `openrouter/${modelId}` : modelId
+    // A model newer than the built-in list borrows the settings of a listed one.
+    return { model: models.getModel(provider, id) ?? { ...known[0], id, name: id }, apiKey: api_key || undefined }
   }
 
-  // Custom/local provider
-  let baseUrl = CUSTOM_BASE_URLS[provider]
-  let apiKey: string
-
-  if (baseUrl) {
-    // Check if we have a custom base URL or API key in DB
-    const dbProvider = getProvider(provider)
-    if (dbProvider?.base_url) baseUrl = dbProvider.base_url
-    apiKey = dbProvider?.api_key || 'local'
-  } else {
-    const dbProvider = getProvider(provider)
-    if (dbProvider?.base_url) {
-      baseUrl = dbProvider.base_url
-      apiKey = dbProvider.api_key || 'local'
-    } else {
-      throw new Error(`Unknown provider "${provider}". Configure it in Admiral settings.`)
-    }
-  }
-
-  const groqModels = getModels('groq')
-  if (groqModels.length === 0) {
-    throw new Error('No built-in groq models found for custom model template')
-  }
-  const base = groqModels[0]
-  const model: Model<any> = {
-    ...base,
+  const baseUrl = (base_url || LOCAL_BASE_URLS[provider])?.replace(/\/+$/, '')
+  if (!baseUrl) throw new Error(`Unknown provider "${provider}". Configure it in Admiral settings.`)
+  const apiKey = api_key || 'local'
+  const model: Model<'openai-completions'> = {
     id: modelId,
     name: modelId,
-    provider: provider,
+    api: 'openai-completions',
+    provider,
     baseUrl,
     reasoning: false,
     input: ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
+    contextWindow: await fetchContextWindow({ provider, baseUrl, modelId, apiKey }),
     maxTokens: 16_384,
   }
-
+  models.setProvider(createProvider({
+    id: provider,
+    auth: { apiKey: { name: provider, resolve: async () => ({ auth: {} }) } },
+    models: [model],
+    api: openAICompletionsApi(),
+  }))
   return { model, apiKey }
 }
 
-function getApiKeyFromDb(provider: string): string | undefined {
-  const dbProvider = getProvider(provider)
-  return dbProvider?.api_key || undefined
+const CONTEXT_KEYS = ['loaded_context_length', 'context_length', 'max_model_len', 'context_window', 'max_context_length']
+
+/**
+ * Asks a local or custom server for the model's context window. Ollama silently
+ * drops the start of a prompt that is too long, so a wrong guess loses the
+ * agent's instructions.
+ */
+async function fetchContextWindow({ provider, baseUrl, modelId, apiKey }: { provider: string; baseUrl: string; modelId: string; apiKey: string }): Promise<number> {
+  const isLocal = provider in LOCAL_BASE_URLS
+  const root = baseUrl.replace(/\/v1$/, '')
+  const url = provider === 'ollama' ? `${root}/api/ps` : provider === 'lmstudio' ? `${root}/api/v0/models` : `${baseUrl}/models`
+  try {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(5000) })
+    const body = await res.json() as Record<string, Record<string, unknown>[] | undefined>
+    const entry = (body.data ?? body.models ?? []).find(({ id, name }) => id === modelId || name === modelId)
+    const size = CONTEXT_KEYS.map(key => Number(entry?.[key])).find(value => value > 0)
+    if (size) return size
+  } catch { /* use the default */ }
+  return isLocal ? 32_768 : 128_000
 }
